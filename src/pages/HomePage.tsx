@@ -89,7 +89,7 @@ export function HomePage() {
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 px-6 py-5 text-[12px] text-ink-subtle sm:flex-row">
           <span>FrameFind</span>
           <span className="font-medium text-black opacity-100">
-            All right reserved by VasuHapani 💙
+            © {new Date().getFullYear()} VasuHapani 💙 All rights reserved.
           </span>
           <span>Selfies are processed locally in your browser.</span>
         </div>
