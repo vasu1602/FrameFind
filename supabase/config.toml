@@ -1,0 +1,10 @@
+project_id = "framefind"
+
+[functions.drive-admin]
+verify_jwt = false
+
+[functions.match-faces]
+verify_jwt = false
+
+[functions.photo-proxy]
+verify_jwt = false
