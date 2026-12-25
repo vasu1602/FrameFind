@@ -86,8 +86,11 @@ export function HomePage() {
       </main>
 
       <footer className="border-t border-hairline">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-5 text-[12px] text-ink-subtle">
+        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 px-6 py-5 text-[12px] text-ink-subtle sm:flex-row">
           <span>FrameFind</span>
+          <span className="font-medium text-black opacity-100">
+            All right reserved by VasuHapani 💙
+          </span>
           <span>Selfies are processed locally in your browser.</span>
         </div>
       </footer>
