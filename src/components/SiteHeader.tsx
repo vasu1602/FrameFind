@@ -13,7 +13,7 @@ export function SiteHeader({ rightSlot }: SiteHeaderProps) {
           to="/"
           className="flex items-center gap-2.5 text-ink transition-opacity hover:opacity-75"
         >
-          <BrandMark size={19} />
+          <BrandMark size={24} />
           <span className="text-[15px] font-semibold tracking-[-0.02em]">FrameFind</span>
         </Link>
         <div className="flex items-center gap-4">

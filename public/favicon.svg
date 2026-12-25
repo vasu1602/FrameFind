@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <style>
+    .bg { fill: #111111; }
+    .fg { stroke: #ffffff; }
+    .dot { fill: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #ffffff; }
+      .fg { stroke: #111111; }
+      .dot { fill: #111111; }
+    }
+  </style>
+  <rect class="bg" x="2" y="2" width="60" height="60" rx="15" />
+  <path class="fg" d="M16 25V20a4 4 0 0 1 4-4h5M39 16h5a4 4 0 0 1 4 4v5M48 39v5a4 4 0 0 1-4 4h-5M25 48h-5a4 4 0 0 1-4-4v-5" fill="none" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+  <circle class="fg" cx="32" cy="32" r="9.2" fill="none" stroke-width="3.6" />
+  <circle class="dot" cx="32" cy="32" r="2.8" />
+</svg>
