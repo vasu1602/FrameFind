@@ -17,8 +17,9 @@ import { SelfieCapture } from '../components/SelfieCapture';
 import { SetupNotice } from '../components/SetupNotice';
 import { SiteHeader } from '../components/SiteHeader';
 import {
+  checkIsEventAdmin,
   checkVisitorSession,
-  fetchAllEventPhotos,
+  fetchAdminEventPhotos,
   fetchPublicEvent,
   logoutVisitor,
   matchFacesByEmbedding,
@@ -93,6 +94,7 @@ export function EventPage() {
   const initialView = searchParams.get('view') === 'all' ? 'all' : 'selfie';
 
   const [eventInfo, setEventInfo] = useState<PublicEventInfo | null>(null);
+  const [isEventAdmin, setIsEventAdmin] = useState(false);
   const [loadingEvent, setLoadingEvent] = useState(true);
   const [eventError, setEventError] = useState<string | null>(null);
 
@@ -149,13 +151,23 @@ export function EventPage() {
     if (!isSupabaseConfigured || !slug) return;
     setLoadingEvent(true);
     setEventError(null);
+    setIsEventAdmin(false);
+    setAllPhotos([]);
+    setAllTotal(0);
+    setAllPage(0);
+    setAllHasMore(false);
+    setAllError(null);
     try {
-      const info = await fetchPublicEvent(slug);
+      const [info, adminFlag] = await Promise.all([
+        fetchPublicEvent(slug),
+        checkIsEventAdmin(slug),
+      ]);
       setEventInfo(info);
+      setIsEventAdmin(adminFlag);
       if (!info.requires_pin) {
         setPinUnlocked(true);
       }
-      if (!info.allow_view_all) {
+      if (!adminFlag) {
         setViewMode('selfie');
       } else if (new URLSearchParams(window.location.search).get('view') === 'all') {
         setViewMode('all');
@@ -201,6 +213,7 @@ export function EventPage() {
       (!eventInfo.require_visitor_info || visitorSession) &&
       (!eventInfo.requires_pin || pinUnlocked || visitorSession),
   );
+  const canAccessActiveView = isGateSatisfied || (isEventAdmin && viewMode === 'all');
 
   const handleRevokedOrExpired = useCallback(
     (message: string) => {
@@ -208,8 +221,10 @@ export function EventPage() {
       clearStoredVisitor(eventInfo.slug);
       setVisitorSession(null);
       setPinUnlocked(!eventInfo.requires_pin);
-      setAllPhotos([]);
-      setAllPage(0);
+      if (!isEventAdmin) {
+        setAllPhotos([]);
+        setAllPage(0);
+      }
       setMatches([]);
       setMatchTotal(0);
       setMatchPage(0);
@@ -221,24 +236,18 @@ export function EventPage() {
       setOtpInput('');
       setGateError(message);
     },
-    [eventInfo],
+    [eventInfo, isEventAdmin],
   );
 
   const loadAllPhotosPage = useCallback(
-    async (
-      page: number,
-      append: boolean,
-      overrides?: { pin?: string; visitorToken?: string },
-    ) => {
-      if (!eventInfo || !eventInfo.allow_view_all) return;
+    async (page: number, append: boolean) => {
+      if (!eventInfo || !isEventAdmin) return;
       setLoadingAll(true);
       setAllError(null);
       setDownloadMessage(null);
       try {
-        const res = await fetchAllEventPhotos({
+        const res = await fetchAdminEventPhotos({
           slug: eventInfo.slug,
-          pin: eventInfo.requires_pin ? (overrides?.pin ?? verifiedPin) : undefined,
-          visitor_token: overrides?.visitorToken ?? visitorSession?.token,
           page,
           page_size: ALL_PHOTOS_PAGE_SIZE,
         });
@@ -251,25 +260,20 @@ export function EventPage() {
           setLoadedThumbs(new Set());
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to load event photos.';
-        if (isAuthResetError(msg)) {
-          handleRevokedOrExpired(msg);
-          return;
-        }
-        setAllError(msg);
+        setAllError(err instanceof Error ? err.message : 'Unable to load event photos.');
       } finally {
         setLoadingAll(false);
       }
     },
-    [eventInfo, handleRevokedOrExpired, verifiedPin, visitorSession],
+    [eventInfo, isEventAdmin],
   );
 
   useEffect(() => {
+    const total = eventInfo ? Math.max(eventInfo.total_photos, eventInfo.indexed_photos) : 0;
     if (
       eventInfo &&
-      eventInfo.allow_view_all &&
-      eventInfo.total_photos > 0 &&
-      isGateSatisfied &&
+      isEventAdmin &&
+      total > 0 &&
       viewMode === 'all' &&
       allPage === 0 &&
       !loadingAll &&
@@ -277,7 +281,7 @@ export function EventPage() {
     ) {
       loadAllPhotosPage(1, false);
     }
-  }, [allError, allPage, eventInfo, isGateSatisfied, loadAllPhotosPage, loadingAll, viewMode]);
+  }, [allError, allPage, eventInfo, isEventAdmin, loadAllPhotosPage, loadingAll, viewMode]);
 
   if (!isSupabaseConfigured) {
     return <SetupNotice />;
@@ -285,6 +289,7 @@ export function EventPage() {
 
   const switchView = (next: 'selfie' | 'all') => {
     if (next === viewMode) return;
+    if (next === 'all' && !isEventAdmin) return;
     setViewMode(next);
     setSelectedIds(new Set());
     setLightboxIndex(null);
@@ -357,9 +362,6 @@ export function EventPage() {
       setPinUnlocked(true);
       setOtpInput('');
       setGateStep('details');
-      if (viewMode === 'all' && eventInfo.allow_view_all && eventInfo.total_photos > 0) {
-        loadAllPhotosPage(1, false, { visitorToken: session.token });
-      }
     } catch (err) {
       setGateError(err instanceof Error ? err.message : 'Invalid verification code.');
     } finally {
@@ -385,9 +387,6 @@ export function EventPage() {
       }
       setVerifiedPin(trimmedPin);
       setPinUnlocked(true);
-      if (viewMode === 'all' && eventInfo.allow_view_all && eventInfo.total_photos > 0) {
-        loadAllPhotosPage(1, false, { pin: trimmedPin });
-      }
     } catch (err) {
       setGateError(err instanceof Error ? err.message : 'Unable to verify passcode.');
     } finally {
@@ -414,8 +413,10 @@ export function EventPage() {
     setLastEmbedding(null);
     setLastThreshold(null);
     setHasSearched(false);
-    setAllPhotos([]);
-    setAllPage(0);
+    if (!isEventAdmin) {
+      setAllPhotos([]);
+      setAllPage(0);
+    }
     setSelectedIds(new Set());
     setLightboxIndex(null);
   };
@@ -682,7 +683,7 @@ export function EventPage() {
                 <span className="tabular-nums">{totalCountDisplay} photos</span>
               </div>
 
-              {isGateSatisfied && eventInfo.allow_view_all && totalCountDisplay > 0 && (
+              {isEventAdmin && totalCountDisplay > 0 && (
                 <div className="mt-6 inline-flex rounded-md border border-hairline bg-surface p-0.5">
                   <button
                     type="button"
@@ -719,7 +720,7 @@ export function EventPage() {
                   Photos from this event have not been synced yet. Check back shortly.
                 </p>
               </div>
-            ) : !isGateSatisfied ? (
+            ) : !canAccessActiveView ? (
               <div className="mx-auto max-w-sm rounded-lg border border-hairline bg-surface p-7">
                 <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-md border border-hairline bg-canvas text-ink">
                   {eventInfo.require_visitor_info ? (
@@ -864,7 +865,7 @@ export function EventPage() {
                   </>
                 )}
               </div>
-            ) : viewMode === 'all' ? (
+            ) : viewMode === 'all' && isEventAdmin ? (
               <div>
                 <div className="sticky top-16 z-20 -mx-6 mb-7 border-b border-hairline bg-canvas/95 px-6 py-3.5 backdrop-blur-md">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -965,9 +966,9 @@ export function EventPage() {
                 <p className="text-[14px] font-medium text-ink">Face indexing in progress</p>
                 <p className="mt-1.5 text-[13px] text-ink-muted">
                   Selfie matching will be ready once indexing finishes.
-                  {eventInfo.allow_view_all ? ' You can browse all photos right now.' : ''}
+                  {isEventAdmin ? ' You can browse all photos right now.' : ''}
                 </p>
-                {eventInfo.allow_view_all && (
+                {isEventAdmin && (
                   <button
                     type="button"
                     onClick={() => switchView('all')}

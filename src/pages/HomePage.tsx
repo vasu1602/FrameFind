@@ -7,16 +7,11 @@ export function HomePage() {
   const [code, setCode] = useState('');
   const navigate = useNavigate();
 
-  const navigateToEvent = (mode: 'selfie' | 'all') => {
-    const cleaned = code.trim().toLowerCase();
-    if (!cleaned) return;
-    const base = `/e/${encodeURIComponent(cleaned)}`;
-    navigate(mode === 'all' ? `${base}?view=all` : base);
-  };
-
   const handleOpen = (e: React.FormEvent) => {
     e.preventDefault();
-    navigateToEvent('selfie');
+    const cleaned = code.trim().toLowerCase();
+    if (!cleaned) return;
+    navigate(`/e/${encodeURIComponent(cleaned)}`);
   };
 
   return (
@@ -29,36 +24,26 @@ export function HomePage() {
             Find your event photos.
           </h1>
           <p className="mt-5 text-[16px] leading-relaxed text-ink-muted">
-            Enter an event code to match your photos with a selfie or browse the full event gallery.
+            Enter an event code, take a quick selfie, and access only the photos you appear in.
           </p>
 
-          <form onSubmit={handleOpen} className="mt-9 max-w-md space-y-2.5">
+          <form onSubmit={handleOpen} className="mt-9 flex max-w-md flex-col gap-2.5 sm:flex-row">
             <input
               type="text"
               value={code}
               onChange={(e) => setCode(e.target.value)}
               placeholder="Event code (e.g. annual-summit)"
               aria-label="Event code"
-              className="h-11 w-full rounded-md border border-hairline-strong bg-surface px-3.5 text-[14px] text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
+              className="h-11 flex-1 rounded-md border border-hairline-strong bg-surface px-3.5 text-[14px] text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
             />
-            <div className="flex flex-col gap-2.5 sm:flex-row">
-              <button
-                type="submit"
-                disabled={!code.trim()}
-                className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-md bg-ink px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
-              >
-                <span>Find by selfie</span>
-                <ArrowRight className="h-4 w-4" strokeWidth={1.75} />
-              </button>
-              <button
-                type="button"
-                disabled={!code.trim()}
-                onClick={() => navigateToEvent('all')}
-                className="inline-flex h-11 flex-1 items-center justify-center rounded-md border border-hairline-strong bg-surface px-5 text-[14px] font-medium text-ink transition-colors hover:border-ink disabled:opacity-40"
-              >
-                View all photos
-              </button>
-            </div>
+            <button
+              type="submit"
+              disabled={!code.trim()}
+              className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-md bg-ink px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+            >
+              <span>Find my photos</span>
+              <ArrowRight className="h-4 w-4" strokeWidth={1.75} />
+            </button>
           </form>
 
           <div className="mt-5 text-[13px] text-ink-subtle">

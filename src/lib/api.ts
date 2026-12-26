@@ -200,27 +200,43 @@ export async function matchFacesByEmbedding(params: {
   return parseJsonOrThrow<MatchResponse>(res);
 }
 
-export async function fetchAllEventPhotos(params: {
-  slug: string;
-  pin?: string;
-  visitor_token?: string;
+export async function fetchAdminEventPhotos(params: {
+  event_id?: string;
+  slug?: string;
   page?: number;
   page_size?: number;
-}): Promise<AllPhotosResponse> {
-  assertConfigured();
-  const res = await fetch(`${supabaseFunctionsBaseUrl}/match-faces`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      action: 'list-all',
-      slug: params.slug.trim().toLowerCase(),
-      pin: params.pin?.trim() || undefined,
-      visitor_token: params.visitor_token || undefined,
-      page: params.page ?? 1,
-      page_size: params.page_size ?? 60,
-    }),
+}): Promise<AllPhotosResponse & { event_id: string }> {
+  return callAdmin<AllPhotosResponse & { event_id: string }>({
+    action: 'list-event-photos',
+    event_id: params.event_id,
+    slug: params.slug?.trim().toLowerCase(),
+    page: params.page ?? 1,
+    page_size: params.page_size ?? 60,
   });
-  return parseJsonOrThrow<AllPhotosResponse>(res);
+}
+
+export async function checkIsEventAdmin(slug: string): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return false;
+  const { data } = await supabase.auth.getSession();
+  if (!data.session?.access_token) return false;
+  try {
+    const res = await fetch(`${supabaseFunctionsBaseUrl}/drive-admin`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${data.session.access_token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        action: 'list-event-photos',
+        slug: slug.trim().toLowerCase(),
+        page: 1,
+        page_size: 1,
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -274,7 +290,6 @@ export function createAdminEvent(input: {
   event_date?: string | null;
   drive_folder_id: string;
   include_subfolders: boolean;
-  allow_view_all: boolean;
   require_visitor_info: boolean;
   pin?: string;
   match_threshold: number;
@@ -287,7 +302,6 @@ export function updateAdminEvent(input: {
   title?: string;
   event_date?: string | null;
   include_subfolders?: boolean;
-  allow_view_all?: boolean;
   require_visitor_info?: boolean;
   pin?: string;
   remove_pin?: boolean;

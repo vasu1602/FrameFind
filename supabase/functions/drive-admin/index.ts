@@ -1,5 +1,11 @@
 import { corsHeaders, errorResponse, handleCors, jsonResponse } from '../_shared/cors.ts';
-import { encryptText, getTokenEncryptionSecret, hashPin } from '../_shared/crypto.ts';
+import {
+  encryptText,
+  getPhotoSigningSecret,
+  getTokenEncryptionSecret,
+  hashPin,
+  signPhotoToken,
+} from '../_shared/crypto.ts';
 import {
   fetchDriveImageResponse,
   getDriveFolderMetadata,
@@ -228,7 +234,7 @@ Deno.serve(async (req: Request) => {
         const rawFolderId = typeof body.drive_folder_id === 'string' ? body.drive_folder_id : '';
         const folderId = extractFolderId(rawFolderId);
         const includeSubfolders = Boolean(body.include_subfolders);
-        const allowViewAll = body.allow_view_all === undefined ? true : Boolean(body.allow_view_all);
+        const allowViewAll = false;
         const requireVisitorInfo = body.require_visitor_info === undefined ? true : Boolean(body.require_visitor_info);
         const matchThreshold = normalizeThreshold(body.match_threshold, 0.52);
         const pin = typeof body.pin === 'string' ? body.pin.trim() : '';
@@ -293,9 +299,6 @@ Deno.serve(async (req: Request) => {
         }
         if (typeof body.include_subfolders === 'boolean') {
           updates.include_subfolders = body.include_subfolders;
-        }
-        if (typeof body.allow_view_all === 'boolean') {
-          updates.allow_view_all = body.allow_view_all;
         }
         if (typeof body.require_visitor_info === 'boolean') {
           updates.require_visitor_info = body.require_visitor_info;
@@ -754,6 +757,82 @@ Deno.serve(async (req: Request) => {
           .eq('email', email);
         if (delErr) return errorResponse(delErr.message, 500);
         return jsonResponse({ restored: true });
+      }
+
+      case 'list-event-photos': {
+        const eventId = typeof body.event_id === 'string' ? body.event_id : '';
+        const slug = typeof body.slug === 'string' ? body.slug.trim().toLowerCase() : '';
+        if (!eventId && !slug) return errorResponse('event_id or slug is required.', 400);
+
+        let evQuery = adminClient
+          .from('events')
+          .select('id, owner_id, slug, title')
+          .eq('owner_id', user.id);
+        evQuery = eventId ? evQuery.eq('id', eventId) : evQuery.eq('slug', slug);
+
+        const { data: ev } = await evQuery.maybeSingle();
+        if (!ev) return errorResponse('Event not found.', 404);
+
+        const page = Math.max(1, Math.floor(Number(body.page) || 1));
+        const pageSize = Math.min(Math.max(Math.floor(Number(body.page_size) || 60), 1), 120);
+        const from = (page - 1) * pageSize;
+        const to = from + pageSize - 1;
+
+        const { data: rows, error: listErr, count } = await adminClient
+          .from('event_photos')
+          .select('id, drive_file_id, filename, mime_type, width, height', { count: 'exact' })
+          .eq('event_id', ev.id)
+          .eq('owner_id', user.id)
+          .order('filename', { ascending: true })
+          .range(from, to);
+
+        if (listErr) return errorResponse(listErr.message, 500);
+
+        const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
+        const proxyBase = `${supabaseUrl}/functions/v1/photo-proxy`;
+        const signingSecret = getPhotoSigningSecret();
+        const exp = Math.floor(Date.now() / 1000) + 30 * 60;
+
+        const photos = await Promise.all(
+          (rows ?? []).map(async (row) => {
+            const token = await signPhotoToken(
+              {
+                eid: ev.id,
+                pid: row.id,
+                fid: row.drive_file_id,
+                oid: ev.owner_id,
+                fn: row.filename,
+                mt: row.mime_type,
+                exp,
+              },
+              signingSecret,
+            );
+            const encoded = encodeURIComponent(token);
+            return {
+              id: row.id,
+              filename: row.filename,
+              mime_type: row.mime_type,
+              width: row.width,
+              height: row.height,
+              distance: null,
+              similarity: null,
+              thumb_url: `${proxyBase}?token=${encoded}&size=thumb`,
+              full_url: `${proxyBase}?token=${encoded}&size=full`,
+              download_url: `${proxyBase}?token=${encoded}&size=download`,
+            };
+          }),
+        );
+
+        const total = count ?? photos.length;
+        return jsonResponse({
+          event_id: ev.id,
+          total_count: total,
+          page,
+          page_size: pageSize,
+          has_more: from + photos.length < total,
+          expires_at: new Date(exp * 1000).toISOString(),
+          photos,
+        });
       }
 
       case 'clear-access-logs': {

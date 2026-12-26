@@ -299,7 +299,7 @@ Deno.serve(async (req: Request) => {
           match_threshold: event.match_threshold,
           indexed_photos: event.indexed_photos,
           total_photos: event.total_photos,
-          allow_view_all: Boolean(event.allow_view_all),
+          allow_view_all: false,
           require_visitor_info: Boolean(event.require_visitor_info),
         },
       });
@@ -355,6 +355,10 @@ Deno.serve(async (req: Request) => {
         visitor_name: resolved.session.visitor_name,
         visitor_email: resolved.session.visitor_email,
       });
+    }
+
+    if (action === 'list-all') {
+      return errorResponse('Viewing all photos is restricted to the event admin.', 403);
     }
 
     // Send 6-digit OTP to visitor email via Brevo.
@@ -571,83 +575,6 @@ Deno.serve(async (req: Request) => {
     const proxyBase = `${supabaseUrl}/functions/v1/photo-proxy`;
     const signingSecret = getPhotoSigningSecret();
     const exp = Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS;
-
-    if (action === 'list-all') {
-      if (!event.allow_view_all) {
-        return errorResponse('Viewing all photos is disabled for this event.', 403);
-      }
-
-      const page = Math.max(1, Math.floor(Number(body.page) || 1));
-      const pageSize = Math.min(Math.max(Math.floor(Number(body.page_size) || 60), 1), 120);
-      const from = (page - 1) * pageSize;
-      const to = from + pageSize - 1;
-
-      const { data: rows, error: listErr, count } = await adminClient
-        .from('event_photos')
-        .select('id, drive_file_id, filename, mime_type, width, height', { count: 'exact' })
-        .eq('event_id', event.id)
-        .order('filename', { ascending: true })
-        .range(from, to);
-
-      if (listErr) return errorResponse(`Failed to load event photos: ${listErr.message}`, 500);
-
-      const photos = await Promise.all(
-        (rows ?? []).map(async (row) => {
-          const token = await signPhotoToken(
-            {
-              eid: event.id,
-              pid: row.id,
-              fid: row.drive_file_id,
-              oid: event.owner_id,
-              fn: row.filename,
-              mt: row.mime_type,
-              exp,
-            },
-            signingSecret,
-          );
-          const encoded = encodeURIComponent(token);
-          return {
-            id: row.id,
-            filename: row.filename,
-            mime_type: row.mime_type,
-            width: row.width,
-            height: row.height,
-            distance: null,
-            similarity: null,
-            thumb_url: `${proxyBase}?token=${encoded}&size=thumb`,
-            full_url: `${proxyBase}?token=${encoded}&size=full`,
-            download_url: `${proxyBase}?token=${encoded}&size=download`,
-          };
-        }),
-      );
-
-      const total = count ?? photos.length;
-      if (resolved.session && page === 1) {
-        await adminClient
-          .from('event_access_logs')
-          .insert({
-            event_id: event.id,
-            owner_id: event.owner_id,
-            visitor_name: resolved.session.visitor_name,
-            visitor_email: resolved.session.visitor_email,
-            action: 'view_all',
-            matched_count: total,
-            email_verified: true,
-            user_agent: userAgent,
-            ip_hash: ipHash,
-          })
-          .then(() => undefined, () => undefined);
-      }
-
-      return jsonResponse({
-        total_count: total,
-        page,
-        page_size: pageSize,
-        has_more: from + photos.length < total,
-        expires_at: new Date(exp * 1000).toISOString(),
-        photos,
-      });
-    }
 
     if (action !== 'match') return errorResponse('Unsupported action.', 400);
     if (!isValidEmbedding(body.embedding)) return errorResponse('Invalid face descriptor payload.', 400);
