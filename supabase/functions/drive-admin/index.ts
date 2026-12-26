@@ -19,6 +19,7 @@ interface EventRow {
   drive_folder_name: string;
   include_subfolders: boolean;
   allow_view_all: boolean;
+  require_visitor_info: boolean;
   pin_hash: string | null;
   match_threshold: number;
   is_active: boolean;
@@ -43,6 +44,7 @@ function serializeEvent(row: EventRow) {
     drive_folder_name: row.drive_folder_name,
     include_subfolders: row.include_subfolders,
     allow_view_all: row.allow_view_all,
+    require_visitor_info: row.require_visitor_info,
     has_pin: Boolean(row.pin_hash),
     match_threshold: row.match_threshold,
     is_active: row.is_active,
@@ -227,6 +229,7 @@ Deno.serve(async (req: Request) => {
         const folderId = extractFolderId(rawFolderId);
         const includeSubfolders = Boolean(body.include_subfolders);
         const allowViewAll = body.allow_view_all === undefined ? true : Boolean(body.allow_view_all);
+        const requireVisitorInfo = body.require_visitor_info === undefined ? true : Boolean(body.require_visitor_info);
         const matchThreshold = normalizeThreshold(body.match_threshold, 0.52);
         const pin = typeof body.pin === 'string' ? body.pin.trim() : '';
 
@@ -258,6 +261,7 @@ Deno.serve(async (req: Request) => {
             drive_folder_name: verifiedFolder.name,
             include_subfolders: includeSubfolders,
             allow_view_all: allowViewAll,
+            require_visitor_info: requireVisitorInfo,
             pin_hash: pinHash,
             match_threshold: matchThreshold,
             is_active: true,
@@ -292,6 +296,9 @@ Deno.serve(async (req: Request) => {
         }
         if (typeof body.allow_view_all === 'boolean') {
           updates.allow_view_all = body.allow_view_all;
+        }
+        if (typeof body.require_visitor_info === 'boolean') {
+          updates.require_visitor_info = body.require_visitor_info;
         }
         if (typeof body.is_active === 'boolean') {
           updates.is_active = body.is_active;
@@ -623,6 +630,51 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({
           event: updatedEvent ? serializeEvent(updatedEvent as EventRow) : null,
         });
+      }
+
+      case 'get-access-logs': {
+        const eventId = typeof body.event_id === 'string' ? body.event_id : '';
+        const limit = Math.min(Math.max(Number(body.limit) || 500, 1), 1000);
+        if (!eventId) return errorResponse('event_id is required.', 400);
+
+        const { data: ev } = await adminClient
+          .from('events')
+          .select('id')
+          .eq('id', eventId)
+          .eq('owner_id', user.id)
+          .maybeSingle();
+        if (!ev) return errorResponse('Event not found.', 404);
+
+        const { data: logs, error: logErr } = await adminClient
+          .from('event_access_logs')
+          .select('id, visitor_name, visitor_email, action, matched_count, user_agent, created_at')
+          .eq('event_id', eventId)
+          .eq('owner_id', user.id)
+          .order('created_at', { ascending: false })
+          .limit(limit);
+
+        if (logErr) return errorResponse(logErr.message, 500);
+        const rows = logs ?? [];
+        const uniqueEmails = new Set(rows.map((r) => String(r.visitor_email).toLowerCase()));
+        return jsonResponse({
+          unique_visitors: uniqueEmails.size,
+          total_entries: rows.length,
+          logs: rows,
+        });
+      }
+
+      case 'clear-access-logs': {
+        const eventId = typeof body.event_id === 'string' ? body.event_id : '';
+        if (!eventId) return errorResponse('event_id is required.', 400);
+
+        const { error: delErr } = await adminClient
+          .from('event_access_logs')
+          .delete()
+          .eq('event_id', eventId)
+          .eq('owner_id', user.id);
+
+        if (delErr) return errorResponse(delErr.message, 500);
+        return jsonResponse({ cleared: true });
       }
 
       default:

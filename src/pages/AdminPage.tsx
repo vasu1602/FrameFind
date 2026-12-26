@@ -12,7 +12,9 @@ import {
   Plus,
   Settings,
   Trash2,
+  Users,
 } from 'lucide-react';
+import { AccessLogsModal } from '../components/AccessLogsModal';
 import { EventModal } from '../components/EventModal';
 import { IndexingDrawer } from '../components/IndexingDrawer';
 import { SetupNotice } from '../components/SetupNotice';
@@ -42,6 +44,7 @@ export function AdminPage() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingEvent, setEditingEvent] = useState<AdminEvent | null>(null);
   const [indexingEvent, setIndexingEvent] = useState<AdminEvent | null>(null);
+  const [logsEvent, setLogsEvent] = useState<AdminEvent | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const savedRefreshTokenRef = useRef<string | null>(null);
@@ -451,6 +454,14 @@ export function AdminPage() {
                             </Link>
                             <button
                               type="button"
+                              onClick={() => setLogsEvent(ev)}
+                              title="Visitor access logs"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-hairline bg-surface text-ink-muted hover:border-hairline-strong hover:text-ink"
+                            >
+                              <Users className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setEditingEvent(ev)}
                               title="Event settings and QR"
                               className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-hairline bg-surface text-ink-muted hover:border-hairline-strong hover:text-ink"
@@ -507,6 +518,13 @@ export function AdminPage() {
             setIndexingEvent(updated);
           }}
           onClose={() => setIndexingEvent(null)}
+        />
+      )}
+
+      {logsEvent && (
+        <AccessLogsModal
+          event={logsEvent}
+          onClose={() => setLogsEvent(null)}
         />
       )}
     </div>

@@ -1,5 +1,6 @@
 import { isSupabaseConfigured, supabase, supabaseFunctionsBaseUrl } from './supabase';
 import type {
+  AccessLogsResponse,
   AdminEvent,
   AllPhotosResponse,
   DriveConnectionStatus,
@@ -8,6 +9,7 @@ import type {
   MatchResponse,
   PendingPhotoItem,
   PublicEventInfo,
+  VisitorSession,
 } from '../types';
 
 function assertConfigured(): void {
@@ -78,10 +80,41 @@ export async function verifyEventPin(slug: string, pin: string): Promise<boolean
   return data.valid;
 }
 
+export async function registerVisitor(params: {
+  slug: string;
+  name: string;
+  email: string;
+  pin?: string;
+}): Promise<VisitorSession> {
+  assertConfigured();
+  const res = await fetch(`${supabaseFunctionsBaseUrl}/match-faces`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'register-visitor',
+      slug: params.slug.trim().toLowerCase(),
+      name: params.name.trim(),
+      email: params.email.trim(),
+      pin: params.pin?.trim() || undefined,
+    }),
+  });
+  const data = await parseJsonOrThrow<{
+    visitor_token: string;
+    visitor_name: string;
+    visitor_email: string;
+  }>(res);
+  return {
+    token: data.visitor_token,
+    name: data.visitor_name,
+    email: data.visitor_email,
+  };
+}
+
 export async function matchFacesByEmbedding(params: {
   slug: string;
   embedding: number[];
   pin?: string;
+  visitor_token?: string;
   threshold?: number;
 }): Promise<MatchResponse> {
   assertConfigured();
@@ -93,6 +126,7 @@ export async function matchFacesByEmbedding(params: {
       slug: params.slug.trim().toLowerCase(),
       embedding: params.embedding,
       pin: params.pin?.trim() || undefined,
+      visitor_token: params.visitor_token || undefined,
       threshold: params.threshold,
     }),
   });
@@ -102,6 +136,7 @@ export async function matchFacesByEmbedding(params: {
 export async function fetchAllEventPhotos(params: {
   slug: string;
   pin?: string;
+  visitor_token?: string;
   page?: number;
   page_size?: number;
 }): Promise<AllPhotosResponse> {
@@ -113,6 +148,7 @@ export async function fetchAllEventPhotos(params: {
       action: 'list-all',
       slug: params.slug.trim().toLowerCase(),
       pin: params.pin?.trim() || undefined,
+      visitor_token: params.visitor_token || undefined,
       page: params.page ?? 1,
       page_size: params.page_size ?? 60,
     }),
@@ -172,6 +208,7 @@ export function createAdminEvent(input: {
   drive_folder_id: string;
   include_subfolders: boolean;
   allow_view_all: boolean;
+  require_visitor_info: boolean;
   pin?: string;
   match_threshold: number;
 }): Promise<{ event: AdminEvent }> {
@@ -184,12 +221,21 @@ export function updateAdminEvent(input: {
   event_date?: string | null;
   include_subfolders?: boolean;
   allow_view_all?: boolean;
+  require_visitor_info?: boolean;
   pin?: string;
   remove_pin?: boolean;
   match_threshold?: number;
   is_active?: boolean;
 }): Promise<{ event: AdminEvent }> {
   return callAdmin<{ event: AdminEvent }>({ action: 'update-event', ...input });
+}
+
+export function getEventAccessLogs(eventId: string, limit = 500): Promise<AccessLogsResponse> {
+  return callAdmin<AccessLogsResponse>({ action: 'get-access-logs', event_id: eventId, limit });
+}
+
+export function clearEventAccessLogs(eventId: string): Promise<{ cleared: boolean }> {
+  return callAdmin<{ cleared: boolean }>({ action: 'clear-access-logs', event_id: eventId });
 }
 
 export function deleteAdminEvent(eventId: string): Promise<{ deleted: boolean }> {

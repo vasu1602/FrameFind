@@ -9,6 +9,7 @@ import {
   Lock,
   RefreshCw,
   ScanFace,
+  UserCheck,
 } from 'lucide-react';
 import { LightboxModal } from '../components/LightboxModal';
 import { SelfieCapture } from '../components/SelfieCapture';
@@ -18,11 +19,12 @@ import {
   fetchAllEventPhotos,
   fetchPublicEvent,
   matchFacesByEmbedding,
+  registerVisitor,
   verifyEventPin,
 } from '../lib/api';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { downloadPhotosAsZip, triggerSingleDownload } from '../lib/zipDownload';
-import type { MatchedPhoto, PublicEventInfo } from '../types';
+import type { MatchedPhoto, PublicEventInfo, VisitorSession } from '../types';
 
 function formatDate(dateStr: string | null): string | null {
   if (!dateStr) return null;
@@ -37,6 +39,40 @@ function formatDate(dateStr: string | null): string | null {
 
 const ALL_PHOTOS_PAGE_SIZE = 60;
 
+function visitorStorageKey(slug: string): string {
+  return `framefind_visitor_${slug.trim().toLowerCase()}`;
+}
+
+function loadStoredVisitor(slug: string): VisitorSession | null {
+  try {
+    const raw = window.sessionStorage.getItem(visitorStorageKey(slug));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<VisitorSession>;
+    if (parsed.token && parsed.name && parsed.email) {
+      return { token: parsed.token, name: parsed.name, email: parsed.email };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredVisitor(slug: string, session: VisitorSession): void {
+  try {
+    window.sessionStorage.setItem(visitorStorageKey(slug), JSON.stringify(session));
+  } catch {
+    // Ignore storage quota / privacy mode failures
+  }
+}
+
+function clearStoredVisitor(slug: string): void {
+  try {
+    window.sessionStorage.removeItem(visitorStorageKey(slug));
+  } catch {
+    // Ignore
+  }
+}
+
 export function EventPage() {
   const { slug = '' } = useParams<{ slug: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -48,11 +84,15 @@ export function EventPage() {
 
   const [viewMode, setViewMode] = useState<'selfie' | 'all'>(initialView);
 
+  // Entry gate state (visitor info + optional event passcode)
+  const [visitorNameInput, setVisitorNameInput] = useState('');
+  const [visitorEmailInput, setVisitorEmailInput] = useState('');
   const [pinInput, setPinInput] = useState('');
   const [verifiedPin, setVerifiedPin] = useState('');
+  const [visitorSession, setVisitorSession] = useState<VisitorSession | null>(null);
   const [pinUnlocked, setPinUnlocked] = useState(false);
-  const [verifyingPin, setVerifyingPin] = useState(false);
-  const [pinError, setPinError] = useState<string | null>(null);
+  const [submittingGate, setSubmittingGate] = useState(false);
+  const [gateError, setGateError] = useState<string | null>(null);
 
   // Selfie match state
   const [lastEmbedding, setLastEmbedding] = useState<number[] | null>(null);
@@ -86,6 +126,15 @@ export function EventPage() {
       if (!info.requires_pin) {
         setPinUnlocked(true);
       }
+      if (info.require_visitor_info) {
+        const cached = loadStoredVisitor(info.slug);
+        if (cached && !info.requires_pin) {
+          setVisitorSession(cached);
+        } else if (cached) {
+          setVisitorNameInput(cached.name);
+          setVisitorEmailInput(cached.email);
+        }
+      }
       if (!info.allow_view_all) {
         setViewMode('selfie');
       } else if (new URLSearchParams(window.location.search).get('view') === 'all') {
@@ -102,8 +151,18 @@ export function EventPage() {
     loadEvent();
   }, [loadEvent]);
 
+  const isGateSatisfied = Boolean(
+    eventInfo &&
+      (!eventInfo.requires_pin || pinUnlocked) &&
+      (!eventInfo.require_visitor_info || visitorSession),
+  );
+
   const loadAllPhotosPage = useCallback(
-    async (page: number, append: boolean, pinOverride?: string) => {
+    async (
+      page: number,
+      append: boolean,
+      overrides?: { pin?: string; visitorToken?: string },
+    ) => {
       if (!eventInfo || !eventInfo.allow_view_all) return;
       setLoadingAll(true);
       setAllError(null);
@@ -111,7 +170,8 @@ export function EventPage() {
       try {
         const res = await fetchAllEventPhotos({
           slug: eventInfo.slug,
-          pin: eventInfo.requires_pin ? (pinOverride ?? verifiedPin) : undefined,
+          pin: eventInfo.requires_pin ? (overrides?.pin ?? verifiedPin) : undefined,
+          visitor_token: overrides?.visitorToken ?? visitorSession?.token,
           page,
           page_size: ALL_PHOTOS_PAGE_SIZE,
         });
@@ -124,21 +184,27 @@ export function EventPage() {
           setLoadedThumbs(new Set());
         }
       } catch (err) {
-        setAllError(err instanceof Error ? err.message : 'Unable to load event photos.');
+        const msg = err instanceof Error ? err.message : 'Unable to load event photos.';
+        if (msg.toLowerCase().includes('name and email')) {
+          clearStoredVisitor(eventInfo.slug);
+          setVisitorSession(null);
+          setGateError('Session expired. Enter your name and email to continue.');
+          return;
+        }
+        setAllError(msg);
       } finally {
         setLoadingAll(false);
       }
     },
-    [eventInfo, verifiedPin],
+    [eventInfo, verifiedPin, visitorSession],
   );
 
-  // Automatically fetch first page when switching into "all" mode after unlock.
   useEffect(() => {
     if (
       eventInfo &&
       eventInfo.allow_view_all &&
       eventInfo.total_photos > 0 &&
-      pinUnlocked &&
+      isGateSatisfied &&
       viewMode === 'all' &&
       allPage === 0 &&
       !loadingAll &&
@@ -146,7 +212,7 @@ export function EventPage() {
     ) {
       loadAllPhotosPage(1, false);
     }
-  }, [allError, allPage, eventInfo, loadAllPhotosPage, loadingAll, pinUnlocked, viewMode]);
+  }, [allError, allPage, eventInfo, isGateSatisfied, loadAllPhotosPage, loadingAll, viewMode]);
 
   if (!isSupabaseConfigured) {
     return <SetupNotice />;
@@ -167,27 +233,66 @@ export function EventPage() {
     setSearchParams(params, { replace: true });
   };
 
-  const handlePinSubmit = async (e: React.FormEvent) => {
+  const handleGateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pinInput.trim() || !eventInfo) return;
-    const trimmed = pinInput.trim();
-    setVerifyingPin(true);
-    setPinError(null);
+    if (!eventInfo) return;
+    const trimmedPin = pinInput.trim();
+    const trimmedName = visitorNameInput.trim();
+    const trimmedEmail = visitorEmailInput.trim().toLowerCase();
+
+    if (eventInfo.require_visitor_info) {
+      if (!trimmedName) {
+        setGateError('Enter your full name.');
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmedEmail)) {
+        setGateError('Enter a valid email address.');
+        return;
+      }
+    }
+    if (eventInfo.requires_pin && !trimmedPin) {
+      setGateError('Enter the event passcode.');
+      return;
+    }
+
+    setSubmittingGate(true);
+    setGateError(null);
     try {
-      const valid = await verifyEventPin(eventInfo.slug, trimmed);
-      if (valid) {
-        setVerifiedPin(trimmed);
-        setPinUnlocked(true);
-        if (viewMode === 'all' && eventInfo.allow_view_all && eventInfo.total_photos > 0) {
-          loadAllPhotosPage(1, false, trimmed);
+      let nextToken: string | undefined;
+      if (eventInfo.require_visitor_info) {
+        const session = await registerVisitor({
+          slug: eventInfo.slug,
+          name: trimmedName,
+          email: trimmedEmail,
+          pin: eventInfo.requires_pin ? trimmedPin : undefined,
+        });
+        saveStoredVisitor(eventInfo.slug, session);
+        setVisitorSession(session);
+        nextToken = session.token;
+        if (eventInfo.requires_pin) {
+          setVerifiedPin(trimmedPin);
+          setPinUnlocked(true);
         }
-      } else {
-        setPinError('Invalid event passcode.');
+      } else if (eventInfo.requires_pin) {
+        const valid = await verifyEventPin(eventInfo.slug, trimmedPin);
+        if (!valid) {
+          setGateError('Invalid event passcode.');
+          return;
+        }
+        setVerifiedPin(trimmedPin);
+        setPinUnlocked(true);
+      }
+
+      if (viewMode === 'all' && eventInfo.allow_view_all && eventInfo.total_photos > 0) {
+        loadAllPhotosPage(1, false, {
+          pin: eventInfo.requires_pin ? trimmedPin : undefined,
+          visitorToken: nextToken,
+        });
       }
     } catch (err) {
-      setPinError(err instanceof Error ? err.message : 'Unable to verify passcode.');
+      setGateError(err instanceof Error ? err.message : 'Unable to unlock gallery.');
     } finally {
-      setVerifyingPin(false);
+      setSubmittingGate(false);
     }
   };
 
@@ -204,12 +309,20 @@ export function EventPage() {
         slug: eventInfo.slug,
         embedding,
         pin: eventInfo.requires_pin ? verifiedPin : undefined,
+        visitor_token: visitorSession?.token,
         threshold,
       });
       setMatches(res.photos);
       setHasSearched(true);
     } catch (err) {
-      setMatchError(err instanceof Error ? err.message : 'Search failed. Please try again.');
+      const msg = err instanceof Error ? err.message : 'Search failed. Please try again.';
+      if (msg.toLowerCase().includes('name and email')) {
+        clearStoredVisitor(eventInfo.slug);
+        setVisitorSession(null);
+        setGateError('Session expired. Enter your name and email to continue.');
+        return;
+      }
+      setMatchError(msg);
     } finally {
       setMatching(false);
     }
@@ -403,7 +516,6 @@ export function EventPage() {
           </div>
         ) : (
           <>
-            {/* Event heading */}
             <div className="mb-8 text-center">
               <h1 className="text-[28px] font-semibold tracking-[-0.03em] text-ink sm:text-[34px]">
                 {eventInfo.title}
@@ -414,7 +526,7 @@ export function EventPage() {
                 <span className="tabular-nums">{totalCountDisplay} photos</span>
               </div>
 
-              {pinUnlocked && eventInfo.allow_view_all && totalCountDisplay > 0 && (
+              {isGateSatisfied && eventInfo.allow_view_all && totalCountDisplay > 0 && (
                 <div className="mt-6 inline-flex rounded-md border border-hairline bg-surface p-0.5">
                   <button
                     type="button"
@@ -451,32 +563,68 @@ export function EventPage() {
                   Photos from this event have not been synced yet. Check back shortly.
                 </p>
               </div>
-            ) : !pinUnlocked ? (
+            ) : !isGateSatisfied ? (
               <div className="mx-auto max-w-sm rounded-lg border border-hairline bg-surface p-7">
                 <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-md border border-hairline bg-canvas text-ink">
-                  <Lock className="h-4 w-4" strokeWidth={1.75} />
+                  {eventInfo.requires_pin ? (
+                    <Lock className="h-4 w-4" strokeWidth={1.75} />
+                  ) : (
+                    <UserCheck className="h-4 w-4" strokeWidth={1.75} />
+                  )}
                 </div>
-                <h2 className="text-[16px] font-semibold text-ink">Passcode required</h2>
+                <h2 className="text-[16px] font-semibold text-ink">
+                  {eventInfo.require_visitor_info ? 'Access gallery' : 'Passcode required'}
+                </h2>
                 <p className="mt-1 text-[13px] text-ink-muted">
-                  Enter the event passcode to access this gallery.
+                  {eventInfo.require_visitor_info && eventInfo.requires_pin
+                    ? 'Enter your details and event passcode to continue.'
+                    : eventInfo.require_visitor_info
+                      ? 'Enter your name and email to continue.'
+                      : 'Enter the event passcode to access this gallery.'}
                 </p>
-                <form onSubmit={handlePinSubmit} className="mt-5 space-y-3">
-                  <input
-                    type="password"
-                    autoFocus
-                    value={pinInput}
-                    onChange={(e) => setPinInput(e.target.value)}
-                    placeholder="Event passcode"
-                    className="h-10 w-full rounded-md border border-hairline-strong bg-surface px-3 text-[14px] text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
-                  />
-                  {pinError && <p className="text-[13px] text-status-err">{pinError}</p>}
+                <form onSubmit={handleGateSubmit} className="mt-5 space-y-3">
+                  {eventInfo.require_visitor_info && (
+                    <>
+                      <input
+                        type="text"
+                        required
+                        autoFocus
+                        value={visitorNameInput}
+                        onChange={(e) => setVisitorNameInput(e.target.value)}
+                        placeholder="Full name"
+                        autoComplete="name"
+                        className="h-10 w-full rounded-md border border-hairline-strong bg-surface px-3 text-[14px] text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
+                      />
+                      <input
+                        type="email"
+                        required
+                        value={visitorEmailInput}
+                        onChange={(e) => setVisitorEmailInput(e.target.value)}
+                        placeholder="Email address"
+                        autoComplete="email"
+                        className="h-10 w-full rounded-md border border-hairline-strong bg-surface px-3 text-[14px] text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
+                      />
+                    </>
+                  )}
+                  {eventInfo.requires_pin && (
+                    <input
+                      type="password"
+                      required
+                      autoFocus={!eventInfo.require_visitor_info}
+                      value={pinInput}
+                      onChange={(e) => setPinInput(e.target.value)}
+                      placeholder="Event passcode"
+                      className="h-10 w-full rounded-md border border-hairline-strong bg-surface px-3 text-[14px] text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
+                    />
+                  )}
+                  {gateError && <p className="text-[13px] text-status-err">{gateError}</p>}
                   <button
                     type="submit"
-                    disabled={verifyingPin || !pinInput.trim()}
+                    disabled={submittingGate}
                     className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-ink text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
                   >
-                    {verifyingPin && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    <span>Unlock gallery</span>
+                    {submittingGate && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>Continue to gallery</span>
                   </button>
                 </form>
               </div>

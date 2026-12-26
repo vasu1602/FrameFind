@@ -32,6 +32,7 @@ export function EventModal({ event, onSaved, onClose }: EventModalProps) {
   );
   const [includeSubfolders, setIncludeSubfolders] = useState(event?.include_subfolders ?? false);
   const [allowViewAll, setAllowViewAll] = useState(event?.allow_view_all ?? true);
+  const [requireVisitorInfo, setRequireVisitorInfo] = useState(event?.require_visitor_info ?? true);
   const [threshold, setThreshold] = useState(event?.match_threshold ?? 0.52);
   const [pin, setPin] = useState('');
   const [removePin, setRemovePin] = useState(false);
@@ -95,6 +96,7 @@ export function EventModal({ event, onSaved, onClose }: EventModalProps) {
           event_date: eventDate || null,
           include_subfolders: includeSubfolders,
           allow_view_all: allowViewAll,
+          require_visitor_info: requireVisitorInfo,
           match_threshold: threshold,
           is_active: isActive,
           pin: removePin ? undefined : pin.trim() || undefined,
@@ -109,6 +111,7 @@ export function EventModal({ event, onSaved, onClose }: EventModalProps) {
           drive_folder_id: folder!.id,
           include_subfolders: includeSubfolders,
           allow_view_all: allowViewAll,
+          require_visitor_info: requireVisitorInfo,
           pin: pin.trim() || undefined,
           match_threshold: threshold,
         });
@@ -274,6 +277,16 @@ export function EventModal({ event, onSaved, onClose }: EventModalProps) {
                   className="h-4 w-4 rounded border-hairline-strong accent-ink"
                 />
                 <span>Allow visitors to view all event photos</span>
+              </label>
+
+              <label className="flex cursor-pointer items-center gap-2.5 text-[13px] text-ink">
+                <input
+                  type="checkbox"
+                  checked={requireVisitorInfo}
+                  onChange={(e) => setRequireVisitorInfo(e.target.checked)}
+                  className="h-4 w-4 rounded border-hairline-strong accent-ink"
+                />
+                <span>Require visitor name and email before access</span>
               </label>
 
               {isEditing && event?.has_pin && (

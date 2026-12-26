@@ -136,6 +136,58 @@ export async function signPhotoToken(payload: SignedPhotoPayload, secret: string
   return `${encodedPayload}.${bytesToBase64Url(new Uint8Array(sig))}`;
 }
 
+export interface SignedVisitorPayload {
+  typ: 'visitor';
+  eid: string; // event_id
+  vn: string;  // visitor_name
+  ve: string;  // visitor_email
+  exp: number; // unix epoch seconds
+}
+
+export async function signVisitorToken(payload: SignedVisitorPayload, secret: string): Promise<string> {
+  const encodedPayload = bytesToBase64Url(encoder.encode(JSON.stringify(payload)));
+  const key = await importHmacKey(secret);
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(encodedPayload));
+  return `${encodedPayload}.${bytesToBase64Url(new Uint8Array(sig))}`;
+}
+
+export async function verifyVisitorToken(token: string, secret: string): Promise<SignedVisitorPayload | null> {
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const encodedPayload = token.slice(0, dotIdx);
+  const encodedSig = token.slice(dotIdx + 1);
+  if (!encodedPayload || !encodedSig) return null;
+
+  const key = await importHmacKey(secret);
+  const expectedSig = new Uint8Array(
+    await crypto.subtle.sign('HMAC', key, encoder.encode(encodedPayload)),
+  );
+  let actualSig: Uint8Array;
+  try {
+    actualSig = base64UrlToBytes(encodedSig);
+  } catch {
+    return null;
+  }
+  if (!timingSafeEqual(actualSig, expectedSig)) return null;
+
+  try {
+    const payload = JSON.parse(decoder.decode(base64UrlToBytes(encodedPayload))) as SignedVisitorPayload;
+    if (
+      payload.typ !== 'visitor' ||
+      !payload.eid ||
+      !payload.vn ||
+      !payload.ve ||
+      typeof payload.exp !== 'number'
+    ) {
+      return null;
+    }
+    if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
 export async function verifyPhotoToken(token: string, secret: string): Promise<SignedPhotoPayload | null> {
   const dotIdx = token.indexOf('.');
   if (dotIdx <= 0) return null;

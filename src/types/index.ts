@@ -7,6 +7,7 @@ export interface PublicEventInfo {
   indexed_photos: number;
   total_photos: number;
   allow_view_all: boolean;
+  require_visitor_info: boolean;
 }
 
 export interface AdminEvent {
@@ -18,6 +19,7 @@ export interface AdminEvent {
   drive_folder_name: string;
   include_subfolders: boolean;
   allow_view_all: boolean;
+  require_visitor_info: boolean;
   has_pin: boolean;
   match_threshold: number;
   is_active: boolean;
@@ -87,6 +89,28 @@ export interface AllPhotosResponse {
   has_more: boolean;
   expires_at: string;
   photos: MatchedPhoto[];
+}
+
+export interface VisitorSession {
+  token: string;
+  name: string;
+  email: string;
+}
+
+export interface AccessLogEntry {
+  id: string;
+  visitor_name: string;
+  visitor_email: string;
+  action: 'enter' | 'selfie_match' | 'view_all';
+  matched_count: number | null;
+  user_agent: string | null;
+  created_at: string;
+}
+
+export interface AccessLogsResponse {
+  unique_visitors: number;
+  total_entries: number;
+  logs: AccessLogEntry[];
 }
 
 export interface EmbeddingSavePayload {

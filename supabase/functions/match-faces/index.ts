@@ -3,13 +3,17 @@ import {
   getPhotoSigningSecret,
   sha256Hex,
   signPhotoToken,
+  signVisitorToken,
   verifyPin,
+  verifyVisitorToken,
 } from '../_shared/crypto.ts';
 import { createAdminClient } from '../_shared/supabase.ts';
 
 const PIN_WINDOW_MS = 15 * 60 * 1000;
 const PIN_MAX_ATTEMPTS = 10;
 const TOKEN_TTL_SECONDS = 30 * 60; // 30 minutes
+const VISITOR_TOKEN_TTL_SECONDS = 12 * 60 * 60; // 12 hours
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 function isValidEmbedding(vec: unknown): vec is number[] {
   if (!Array.isArray(vec) || vec.length !== 128) return false;
@@ -27,9 +31,14 @@ function getClientIp(req: Request): string {
 }
 
 function distanceToSimilarity(distance: number): number {
-  // Maps L2 distances on face-api 128-d vectors cleanly to an intuitive 0..99% confidence display.
   const score = Math.max(0, Math.min(99, Math.round((1 - distance / 1.1) * 100)));
   return score;
+}
+
+function sanitizeUserAgent(req: Request): string | null {
+  const ua = req.headers.get('user-agent');
+  if (!ua) return null;
+  return ua.slice(0, 250);
 }
 
 async function checkPinRateLimit(
@@ -114,7 +123,6 @@ Deno.serve(async (req: Request) => {
   try {
     const adminClient = createAdminClient();
 
-    // GET ?slug=<slug> -> public safe metadata only (no owner_id, folder_id, or pin_hash).
     if (req.method === 'GET') {
       const url = new URL(req.url);
       const slug = (url.searchParams.get('slug') ?? '').trim().toLowerCase();
@@ -122,7 +130,7 @@ Deno.serve(async (req: Request) => {
 
       const { data: event, error } = await adminClient
         .from('events')
-        .select('id, slug, title, event_date, pin_hash, match_threshold, indexed_photos, total_photos, allow_view_all, is_active')
+        .select('id, slug, title, event_date, pin_hash, match_threshold, indexed_photos, total_photos, allow_view_all, require_visitor_info, is_active')
         .eq('slug', slug)
         .maybeSingle();
 
@@ -140,6 +148,7 @@ Deno.serve(async (req: Request) => {
           indexed_photos: event.indexed_photos,
           total_photos: event.total_photos,
           allow_view_all: Boolean(event.allow_view_all),
+          require_visitor_info: Boolean(event.require_visitor_info),
         },
       });
     }
@@ -157,7 +166,7 @@ Deno.serve(async (req: Request) => {
 
     const { data: event, error: evErr } = await adminClient
       .from('events')
-      .select('id, owner_id, slug, title, pin_hash, match_threshold, is_active, indexed_photos, total_photos, allow_view_all')
+      .select('id, owner_id, slug, title, pin_hash, match_threshold, is_active, indexed_photos, total_photos, allow_view_all, require_visitor_info')
       .eq('slug', slug)
       .maybeSingle();
 
@@ -166,6 +175,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const ipHash = await sha256Hex(`${getClientIp(req)}:${event.id}`);
+    const userAgent = sanitizeUserAgent(req);
 
     if (event.pin_hash) {
       const rate = await checkPinRateLimit(adminClient, event.id, ipHash);
@@ -190,9 +200,65 @@ Deno.serve(async (req: Request) => {
         .eq('ip_hash', ipHash);
     }
 
+    const signingSecret = getPhotoSigningSecret();
+
     if (action === 'verify-pin') {
       return jsonResponse({ valid: true });
     }
+
+    if (action === 'register-visitor') {
+      const visitorName = typeof body.name === 'string' ? body.name.trim() : '';
+      const visitorEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+
+      if (!visitorName || visitorName.length > 100) {
+        return errorResponse('Enter your full name (max 100 characters).', 400);
+      }
+      if (!EMAIL_REGEX.test(visitorEmail) || visitorEmail.length > 160) {
+        return errorResponse('Enter a valid email address.', 400);
+      }
+
+      const { error: logErr } = await adminClient.from('event_access_logs').insert({
+        event_id: event.id,
+        owner_id: event.owner_id,
+        visitor_name: visitorName,
+        visitor_email: visitorEmail,
+        action: 'enter',
+        user_agent: userAgent,
+        ip_hash: ipHash,
+      });
+
+      if (logErr) {
+        return errorResponse(`Could not record access entry: ${logErr.message}`, 500);
+      }
+
+      const exp = Math.floor(Date.now() / 1000) + VISITOR_TOKEN_TTL_SECONDS;
+      const visitorToken = await signVisitorToken(
+        { typ: 'visitor', eid: event.id, vn: visitorName, ve: visitorEmail, exp },
+        signingSecret,
+      );
+
+      return jsonResponse({
+        valid: true,
+        visitor_token: visitorToken,
+        visitor_name: visitorName,
+        visitor_email: visitorEmail,
+      });
+    }
+
+    // Verify signed visitor token when require_visitor_info is enabled.
+    const rawVisitorToken = typeof body.visitor_token === 'string' ? body.visitor_token.trim() : '';
+    const visitorPayload = rawVisitorToken
+      ? await verifyVisitorToken(rawVisitorToken, signingSecret)
+      : null;
+    const validVisitor = visitorPayload && visitorPayload.eid === event.id ? visitorPayload : null;
+
+    if (event.require_visitor_info && !validVisitor) {
+      return errorResponse('Enter your name and email to continue.', 401);
+    }
+
+    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
+    const proxyBase = `${supabaseUrl}/functions/v1/photo-proxy`;
+    const exp = Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS;
 
     if (action === 'list-all') {
       if (!event.allow_view_all) {
@@ -214,11 +280,6 @@ Deno.serve(async (req: Request) => {
       if (listErr) {
         return errorResponse(`Failed to load event photos: ${listErr.message}`, 500);
       }
-
-      const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-      const proxyBase = `${supabaseUrl}/functions/v1/photo-proxy`;
-      const signingSecret = getPhotoSigningSecret();
-      const exp = Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS;
 
       const photos = await Promise.all(
         (rows ?? []).map(async (row) => {
@@ -251,6 +312,22 @@ Deno.serve(async (req: Request) => {
       );
 
       const total = count ?? photos.length;
+      if (validVisitor && page === 1) {
+        await adminClient
+          .from('event_access_logs')
+          .insert({
+            event_id: event.id,
+            owner_id: event.owner_id,
+            visitor_name: validVisitor.vn,
+            visitor_email: validVisitor.ve,
+            action: 'view_all',
+            matched_count: total,
+            user_agent: userAgent,
+            ip_hash: ipHash,
+          })
+          .then(() => undefined, () => undefined);
+      }
+
       return jsonResponse({
         total_count: total,
         page,
@@ -269,7 +346,6 @@ Deno.serve(async (req: Request) => {
       return errorResponse('Invalid face descriptor payload.', 400);
     }
 
-    // Clamp visitor threshold tightly around event policy to prevent dumping unrelated photos.
     const maxAllowed = Math.min(event.match_threshold + 0.08, 0.62);
     const requestedThreshold = Number(body.threshold);
     const effectiveThreshold = Number.isFinite(requestedThreshold)
@@ -288,11 +364,6 @@ Deno.serve(async (req: Request) => {
     if (matchErr) {
       return errorResponse(`Face matching failed: ${matchErr.message}`, 500);
     }
-
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-    const proxyBase = `${supabaseUrl}/functions/v1/photo-proxy`;
-    const signingSecret = getPhotoSigningSecret();
-    const exp = Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS;
 
     const rows = (matches ?? []) as MatchedPhotoRow[];
     const photos = await Promise.all(
@@ -324,6 +395,22 @@ Deno.serve(async (req: Request) => {
         };
       }),
     );
+
+    if (validVisitor) {
+      await adminClient
+        .from('event_access_logs')
+        .insert({
+          event_id: event.id,
+          owner_id: event.owner_id,
+          visitor_name: validVisitor.vn,
+          visitor_email: validVisitor.ve,
+          action: 'selfie_match',
+          matched_count: photos.length,
+          user_agent: userAgent,
+          ip_hash: ipHash,
+        })
+        .then(() => undefined, () => undefined);
+    }
 
     return jsonResponse({
       matched_count: photos.length,
