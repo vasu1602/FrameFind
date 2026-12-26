@@ -645,22 +645,115 @@ Deno.serve(async (req: Request) => {
           .maybeSingle();
         if (!ev) return errorResponse('Event not found.', 404);
 
-        const { data: logs, error: logErr } = await adminClient
-          .from('event_access_logs')
-          .select('id, visitor_name, visitor_email, action, matched_count, user_agent, created_at')
-          .eq('event_id', eventId)
-          .eq('owner_id', user.id)
-          .order('created_at', { ascending: false })
-          .limit(limit);
+        const [{ data: logs, error: logErr }, { data: restrictions, error: restErr }] = await Promise.all([
+          adminClient
+            .from('event_access_logs')
+            .select('id, visitor_name, visitor_email, action, matched_count, email_verified, user_agent, created_at')
+            .eq('event_id', eventId)
+            .eq('owner_id', user.id)
+            .order('created_at', { ascending: false })
+            .limit(limit),
+          adminClient
+            .from('event_visitor_restrictions')
+            .select('id, email, restriction_type, expires_at, reason, created_at, updated_at')
+            .eq('event_id', eventId)
+            .eq('owner_id', user.id)
+            .order('updated_at', { ascending: false }),
+        ]);
 
         if (logErr) return errorResponse(logErr.message, 500);
+        if (restErr) return errorResponse(restErr.message, 500);
+
+        const nowMs = Date.now();
+        const activeRestrictions = (restrictions ?? []).filter(
+          (r) => r.restriction_type === 'blocked' || (r.expires_at && new Date(r.expires_at).getTime() > nowMs),
+        );
         const rows = logs ?? [];
         const uniqueEmails = new Set(rows.map((r) => String(r.visitor_email).toLowerCase()));
         return jsonResponse({
           unique_visitors: uniqueEmails.size,
           total_entries: rows.length,
           logs: rows,
+          restrictions: activeRestrictions,
         });
+      }
+
+      case 'restrict-visitor': {
+        const eventId = typeof body.event_id === 'string' ? body.event_id : '';
+        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+        const restrictionType = body.restriction_type === 'suspended' ? 'suspended' : 'blocked';
+        const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 200) : null;
+        if (!eventId) return errorResponse('event_id is required.', 400);
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 160) {
+          return errorResponse('Enter a valid email address.', 400);
+        }
+
+        const { data: ev } = await adminClient
+          .from('events')
+          .select('id')
+          .eq('id', eventId)
+          .eq('owner_id', user.id)
+          .maybeSingle();
+        if (!ev) return errorResponse('Event not found.', 404);
+
+        let expiresAt: string | null = null;
+        if (restrictionType === 'suspended') {
+          const durationHours = Number(body.duration_hours);
+          if (!Number.isFinite(durationHours) || durationHours < 0.25 || durationHours > 24 * 365) {
+            return errorResponse('Choose a valid suspension duration.', 400);
+          }
+          expiresAt = new Date(Date.now() + durationHours * 60 * 60 * 1000).toISOString();
+        }
+
+        const { data: saved, error: upErr } = await adminClient
+          .from('event_visitor_restrictions')
+          .upsert(
+            {
+              event_id: eventId,
+              owner_id: user.id,
+              email,
+              restriction_type: restrictionType,
+              expires_at: expiresAt,
+              reason,
+            },
+            { onConflict: 'event_id,email' },
+          )
+          .select('id, email, restriction_type, expires_at, reason, created_at, updated_at')
+          .single();
+        if (upErr) return errorResponse(upErr.message, 500);
+
+        // Immediately revoke all active sessions and pending OTP challenges for this email on this event.
+        await Promise.all([
+          adminClient
+            .from('visitor_sessions')
+            .update({ revoked_at: new Date().toISOString() })
+            .eq('event_id', eventId)
+            .eq('owner_id', user.id)
+            .eq('visitor_email', email)
+            .is('revoked_at', null),
+          adminClient
+            .from('email_otp_challenges')
+            .delete()
+            .eq('event_id', eventId)
+            .eq('email', email),
+        ]);
+
+        return jsonResponse({ restriction: saved });
+      }
+
+      case 'unrestrict-visitor': {
+        const eventId = typeof body.event_id === 'string' ? body.event_id : '';
+        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+        if (!eventId || !email) return errorResponse('event_id and email are required.', 400);
+
+        const { error: delErr } = await adminClient
+          .from('event_visitor_restrictions')
+          .delete()
+          .eq('event_id', eventId)
+          .eq('owner_id', user.id)
+          .eq('email', email);
+        if (delErr) return errorResponse(delErr.message, 500);
+        return jsonResponse({ restored: true });
       }
 
       case 'clear-access-logs': {

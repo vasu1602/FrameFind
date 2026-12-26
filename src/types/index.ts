@@ -103,14 +103,26 @@ export interface AccessLogEntry {
   visitor_email: string;
   action: 'enter' | 'selfie_match' | 'view_all';
   matched_count: number | null;
+  email_verified: boolean;
   user_agent: string | null;
   created_at: string;
+}
+
+export interface VisitorRestriction {
+  id: string;
+  email: string;
+  restriction_type: 'blocked' | 'suspended';
+  expires_at: string | null;
+  reason: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AccessLogsResponse {
   unique_visitors: number;
   total_entries: number;
   logs: AccessLogEntry[];
+  restrictions: VisitorRestriction[];
 }
 
 export interface EmbeddingSavePayload {

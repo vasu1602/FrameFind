@@ -9,6 +9,7 @@ import type {
   MatchResponse,
   PendingPhotoItem,
   PublicEventInfo,
+  VisitorRestriction,
   VisitorSession,
 } from '../types';
 
@@ -80,22 +81,41 @@ export async function verifyEventPin(slug: string, pin: string): Promise<boolean
   return data.valid;
 }
 
-export async function registerVisitor(params: {
+export async function sendVisitorOtp(params: {
   slug: string;
   name: string;
   email: string;
   pin?: string;
+}): Promise<{ sent: boolean; email: string; cooldown_seconds: number }> {
+  assertConfigured();
+  const res = await fetch(`${supabaseFunctionsBaseUrl}/match-faces`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'send-otp',
+      slug: params.slug.trim().toLowerCase(),
+      name: params.name.trim(),
+      email: params.email.trim(),
+      pin: params.pin?.trim() || undefined,
+    }),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function verifyVisitorOtp(params: {
+  slug: string;
+  email: string;
+  code: string;
 }): Promise<VisitorSession> {
   assertConfigured();
   const res = await fetch(`${supabaseFunctionsBaseUrl}/match-faces`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      action: 'register-visitor',
+      action: 'verify-otp',
       slug: params.slug.trim().toLowerCase(),
-      name: params.name.trim(),
       email: params.email.trim(),
-      pin: params.pin?.trim() || undefined,
+      code: params.code.trim(),
     }),
   });
   const data = await parseJsonOrThrow<{
@@ -108,6 +128,49 @@ export async function registerVisitor(params: {
     name: data.visitor_name,
     email: data.visitor_email,
   };
+}
+
+export async function checkVisitorSession(
+  slug: string,
+  visitorToken: string,
+): Promise<{ valid: boolean; name?: string; email?: string; error?: string }> {
+  assertConfigured();
+  const res = await fetch(`${supabaseFunctionsBaseUrl}/match-faces`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'check-session',
+      slug: slug.trim().toLowerCase(),
+      visitor_token: visitorToken,
+    }),
+  });
+  const data = (await res.json().catch(() => null)) as {
+    valid?: boolean;
+    visitor_name?: string;
+    visitor_email?: string;
+    error?: string;
+  } | null;
+  if (!res.ok) {
+    return { valid: false, error: data?.error };
+  }
+  return {
+    valid: Boolean(data?.valid),
+    name: data?.visitor_name,
+    email: data?.visitor_email,
+  };
+}
+
+export async function logoutVisitor(slug: string, visitorToken: string): Promise<void> {
+  if (!isSupabaseConfigured) return;
+  await fetch(`${supabaseFunctionsBaseUrl}/match-faces`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'logout-visitor',
+      slug: slug.trim().toLowerCase(),
+      visitor_token: visitorToken,
+    }),
+  }).catch(() => undefined);
 }
 
 export async function matchFacesByEmbedding(params: {
@@ -236,6 +299,27 @@ export function getEventAccessLogs(eventId: string, limit = 500): Promise<Access
 
 export function clearEventAccessLogs(eventId: string): Promise<{ cleared: boolean }> {
   return callAdmin<{ cleared: boolean }>({ action: 'clear-access-logs', event_id: eventId });
+}
+
+export function restrictVisitor(input: {
+  event_id: string;
+  email: string;
+  restriction_type: 'blocked' | 'suspended';
+  duration_hours?: number;
+  reason?: string;
+}): Promise<{ restriction: VisitorRestriction }> {
+  return callAdmin<{ restriction: VisitorRestriction }>({ action: 'restrict-visitor', ...input });
+}
+
+export function unrestrictVisitor(
+  eventId: string,
+  email: string,
+): Promise<{ restored: boolean }> {
+  return callAdmin<{ restored: boolean }>({
+    action: 'unrestrict-visitor',
+    event_id: eventId,
+    email,
+  });
 }
 
 export function deleteAdminEvent(eventId: string): Promise<{ deleted: boolean }> {

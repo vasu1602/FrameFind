@@ -286,7 +286,7 @@ export function EventModal({ event, onSaved, onClose }: EventModalProps) {
                   onChange={(e) => setRequireVisitorInfo(e.target.checked)}
                   className="h-4 w-4 rounded border-hairline-strong accent-ink"
                 />
-                <span>Require visitor name and email before access</span>
+                <span>Require email verification (OTP) before access</span>
               </label>
 
               {isEditing && event?.has_pin && (

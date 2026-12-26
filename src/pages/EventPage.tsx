@@ -7,20 +7,24 @@ import {
   Images,
   Loader2,
   Lock,
+  LogOut,
+  MailCheck,
   RefreshCw,
   ScanFace,
-  UserCheck,
 } from 'lucide-react';
 import { LightboxModal } from '../components/LightboxModal';
 import { SelfieCapture } from '../components/SelfieCapture';
 import { SetupNotice } from '../components/SetupNotice';
 import { SiteHeader } from '../components/SiteHeader';
 import {
+  checkVisitorSession,
   fetchAllEventPhotos,
   fetchPublicEvent,
+  logoutVisitor,
   matchFacesByEmbedding,
-  registerVisitor,
+  sendVisitorOtp,
   verifyEventPin,
+  verifyVisitorOtp,
 } from '../lib/api';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { downloadPhotosAsZip, triggerSingleDownload } from '../lib/zipDownload';
@@ -45,7 +49,7 @@ function visitorStorageKey(slug: string): string {
 
 function loadStoredVisitor(slug: string): VisitorSession | null {
   try {
-    const raw = window.sessionStorage.getItem(visitorStorageKey(slug));
+    const raw = window.localStorage.getItem(visitorStorageKey(slug));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<VisitorSession>;
     if (parsed.token && parsed.name && parsed.email) {
@@ -59,18 +63,28 @@ function loadStoredVisitor(slug: string): VisitorSession | null {
 
 function saveStoredVisitor(slug: string, session: VisitorSession): void {
   try {
-    window.sessionStorage.setItem(visitorStorageKey(slug), JSON.stringify(session));
+    window.localStorage.setItem(visitorStorageKey(slug), JSON.stringify(session));
   } catch {
-    // Ignore storage quota / privacy mode failures
+    // Ignore storage quota / privacy mode errors
   }
 }
 
 function clearStoredVisitor(slug: string): void {
   try {
-    window.sessionStorage.removeItem(visitorStorageKey(slug));
+    window.localStorage.removeItem(visitorStorageKey(slug));
   } catch {
     // Ignore
   }
+}
+
+function isAuthResetError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('verify your email') ||
+    lower.includes('name and email') ||
+    lower.includes('blocked') ||
+    lower.includes('suspended')
+  );
 }
 
 export function EventPage() {
@@ -84,12 +98,16 @@ export function EventPage() {
 
   const [viewMode, setViewMode] = useState<'selfie' | 'all'>(initialView);
 
-  // Entry gate state (visitor info + optional event passcode)
+  // Entry gate state (persistent one-time OTP login + optional passcode)
+  const [gateStep, setGateStep] = useState<'details' | 'otp'>('details');
   const [visitorNameInput, setVisitorNameInput] = useState('');
   const [visitorEmailInput, setVisitorEmailInput] = useState('');
+  const [otpInput, setOtpInput] = useState('');
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [pinInput, setPinInput] = useState('');
   const [verifiedPin, setVerifiedPin] = useState('');
   const [visitorSession, setVisitorSession] = useState<VisitorSession | null>(null);
+  const [checkingSession, setCheckingSession] = useState(false);
   const [pinUnlocked, setPinUnlocked] = useState(false);
   const [submittingGate, setSubmittingGate] = useState(false);
   const [gateError, setGateError] = useState<string | null>(null);
@@ -116,6 +134,12 @@ export function EventPage() {
   const [zipProgress, setZipProgress] = useState<{ done: number; total: number } | null>(null);
   const [downloadMessage, setDownloadMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setTimeout(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
+
   const loadEvent = useCallback(async () => {
     if (!isSupabaseConfigured || !slug) return;
     setLoadingEvent(true);
@@ -126,19 +150,35 @@ export function EventPage() {
       if (!info.requires_pin) {
         setPinUnlocked(true);
       }
-      if (info.require_visitor_info) {
-        const cached = loadStoredVisitor(info.slug);
-        if (cached && !info.requires_pin) {
-          setVisitorSession(cached);
-        } else if (cached) {
-          setVisitorNameInput(cached.name);
-          setVisitorEmailInput(cached.email);
-        }
-      }
       if (!info.allow_view_all) {
         setViewMode('selfie');
       } else if (new URLSearchParams(window.location.search).get('view') === 'all') {
         setViewMode('all');
+      }
+
+      if (info.require_visitor_info) {
+        const cached = loadStoredVisitor(info.slug);
+        if (cached) {
+          setCheckingSession(true);
+          try {
+            const check = await checkVisitorSession(info.slug, cached.token);
+            if (check.valid) {
+              const verified: VisitorSession = {
+                token: cached.token,
+                name: check.name ?? cached.name,
+                email: check.email ?? cached.email,
+              };
+              setVisitorSession(verified);
+              setPinUnlocked(true);
+            } else {
+              clearStoredVisitor(info.slug);
+              setVisitorSession(null);
+              if (check.error) setGateError(check.error);
+            }
+          } finally {
+            setCheckingSession(false);
+          }
+        }
       }
     } catch (err) {
       setEventError(err instanceof Error ? err.message : 'Event could not be loaded.');
@@ -153,8 +193,25 @@ export function EventPage() {
 
   const isGateSatisfied = Boolean(
     eventInfo &&
-      (!eventInfo.requires_pin || pinUnlocked) &&
-      (!eventInfo.require_visitor_info || visitorSession),
+      (!eventInfo.require_visitor_info || visitorSession) &&
+      (!eventInfo.requires_pin || pinUnlocked || visitorSession),
+  );
+
+  const handleRevokedOrExpired = useCallback(
+    (message: string) => {
+      if (!eventInfo) return;
+      clearStoredVisitor(eventInfo.slug);
+      setVisitorSession(null);
+      setPinUnlocked(!eventInfo.requires_pin);
+      setAllPhotos([]);
+      setAllPage(0);
+      setMatches([]);
+      setHasSearched(false);
+      setGateStep('details');
+      setOtpInput('');
+      setGateError(message);
+    },
+    [eventInfo],
   );
 
   const loadAllPhotosPage = useCallback(
@@ -185,10 +242,8 @@ export function EventPage() {
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to load event photos.';
-        if (msg.toLowerCase().includes('name and email')) {
-          clearStoredVisitor(eventInfo.slug);
-          setVisitorSession(null);
-          setGateError('Session expired. Enter your name and email to continue.');
+        if (isAuthResetError(msg)) {
+          handleRevokedOrExpired(msg);
           return;
         }
         setAllError(msg);
@@ -196,7 +251,7 @@ export function EventPage() {
         setLoadingAll(false);
       }
     },
-    [eventInfo, verifiedPin, visitorSession],
+    [eventInfo, handleRevokedOrExpired, verifiedPin, visitorSession],
   );
 
   useEffect(() => {
@@ -225,30 +280,25 @@ export function EventPage() {
     setLightboxIndex(null);
     setDownloadMessage(null);
     const params = new URLSearchParams(searchParams);
-    if (next === 'all') {
-      params.set('view', 'all');
-    } else {
-      params.delete('view');
-    }
+    if (next === 'all') params.set('view', 'all');
+    else params.delete('view');
     setSearchParams(params, { replace: true });
   };
 
-  const handleGateSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSendOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!eventInfo) return;
-    const trimmedPin = pinInput.trim();
     const trimmedName = visitorNameInput.trim();
     const trimmedEmail = visitorEmailInput.trim().toLowerCase();
+    const trimmedPin = pinInput.trim();
 
-    if (eventInfo.require_visitor_info) {
-      if (!trimmedName) {
-        setGateError('Enter your full name.');
-        return;
-      }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmedEmail)) {
-        setGateError('Enter a valid email address.');
-        return;
-      }
+    if (!trimmedName) {
+      setGateError('Enter your full name.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmedEmail)) {
+      setGateError('Enter a valid email address.');
+      return;
     }
     if (eventInfo.requires_pin && !trimmedPin) {
       setGateError('Enter the event passcode.');
@@ -258,42 +308,101 @@ export function EventPage() {
     setSubmittingGate(true);
     setGateError(null);
     try {
-      let nextToken: string | undefined;
-      if (eventInfo.require_visitor_info) {
-        const session = await registerVisitor({
-          slug: eventInfo.slug,
-          name: trimmedName,
-          email: trimmedEmail,
-          pin: eventInfo.requires_pin ? trimmedPin : undefined,
-        });
-        saveStoredVisitor(eventInfo.slug, session);
-        setVisitorSession(session);
-        nextToken = session.token;
-        if (eventInfo.requires_pin) {
-          setVerifiedPin(trimmedPin);
-          setPinUnlocked(true);
-        }
-      } else if (eventInfo.requires_pin) {
-        const valid = await verifyEventPin(eventInfo.slug, trimmedPin);
-        if (!valid) {
-          setGateError('Invalid event passcode.');
-          return;
-        }
-        setVerifiedPin(trimmedPin);
-        setPinUnlocked(true);
-      }
-
-      if (viewMode === 'all' && eventInfo.allow_view_all && eventInfo.total_photos > 0) {
-        loadAllPhotosPage(1, false, {
-          pin: eventInfo.requires_pin ? trimmedPin : undefined,
-          visitorToken: nextToken,
-        });
-      }
+      const res = await sendVisitorOtp({
+        slug: eventInfo.slug,
+        name: trimmedName,
+        email: trimmedEmail,
+        pin: eventInfo.requires_pin ? trimmedPin : undefined,
+      });
+      setVisitorEmailInput(res.email);
+      setResendCooldown(res.cooldown_seconds || 60);
+      setGateStep('otp');
+      setOtpInput('');
     } catch (err) {
-      setGateError(err instanceof Error ? err.message : 'Unable to unlock gallery.');
+      setGateError(err instanceof Error ? err.message : 'Unable to send verification code.');
     } finally {
       setSubmittingGate(false);
     }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!eventInfo) return;
+    const code = otpInput.replace(/\D/g, '').trim();
+    if (code.length !== 6) {
+      setGateError('Enter the 6-digit code from your email.');
+      return;
+    }
+
+    setSubmittingGate(true);
+    setGateError(null);
+    try {
+      const session = await verifyVisitorOtp({
+        slug: eventInfo.slug,
+        email: visitorEmailInput.trim().toLowerCase(),
+        code,
+      });
+      saveStoredVisitor(eventInfo.slug, session);
+      setVisitorSession(session);
+      setPinUnlocked(true);
+      setOtpInput('');
+      setGateStep('details');
+      if (viewMode === 'all' && eventInfo.allow_view_all && eventInfo.total_photos > 0) {
+        loadAllPhotosPage(1, false, { visitorToken: session.token });
+      }
+    } catch (err) {
+      setGateError(err instanceof Error ? err.message : 'Invalid verification code.');
+    } finally {
+      setSubmittingGate(false);
+    }
+  };
+
+  const handlePinOnlySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!eventInfo) return;
+    const trimmedPin = pinInput.trim();
+    if (!trimmedPin) {
+      setGateError('Enter the event passcode.');
+      return;
+    }
+    setSubmittingGate(true);
+    setGateError(null);
+    try {
+      const valid = await verifyEventPin(eventInfo.slug, trimmedPin);
+      if (!valid) {
+        setGateError('Invalid event passcode.');
+        return;
+      }
+      setVerifiedPin(trimmedPin);
+      setPinUnlocked(true);
+      if (viewMode === 'all' && eventInfo.allow_view_all && eventInfo.total_photos > 0) {
+        loadAllPhotosPage(1, false, { pin: trimmedPin });
+      }
+    } catch (err) {
+      setGateError(err instanceof Error ? err.message : 'Unable to verify passcode.');
+    } finally {
+      setSubmittingGate(false);
+    }
+  };
+
+  const handleVisitorSignOut = async () => {
+    if (!eventInfo) return;
+    if (visitorSession?.token) {
+      await logoutVisitor(eventInfo.slug, visitorSession.token);
+    }
+    clearStoredVisitor(eventInfo.slug);
+    setVisitorSession(null);
+    setPinUnlocked(!eventInfo.requires_pin);
+    setVerifiedPin('');
+    setPinInput('');
+    setGateStep('details');
+    setOtpInput('');
+    setMatches([]);
+    setHasSearched(false);
+    setAllPhotos([]);
+    setAllPage(0);
+    setSelectedIds(new Set());
+    setLightboxIndex(null);
   };
 
   const runMatch = async (embedding: number[], threshold: number) => {
@@ -316,10 +425,8 @@ export function EventPage() {
       setHasSearched(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Search failed. Please try again.';
-      if (msg.toLowerCase().includes('name and email')) {
-        clearStoredVisitor(eventInfo.slug);
-        setVisitorSession(null);
-        setGateError('Session expired. Enter your name and email to continue.');
+      if (isAuthResetError(msg)) {
+        handleRevokedOrExpired(msg);
         return;
       }
       setMatchError(msg);
@@ -340,11 +447,8 @@ export function EventPage() {
   };
 
   const toggleSelectAll = () => {
-    if (selectedIds.size === activePhotos.length) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(activePhotos.map((p) => p.id)));
-    }
+    if (selectedIds.size === activePhotos.length) setSelectedIds(new Set());
+    else setSelectedIds(new Set(activePhotos.map((p) => p.id)));
   };
 
   const handleDownloadZip = async () => {
@@ -484,18 +588,35 @@ export function EventPage() {
     <div className="min-h-screen bg-canvas">
       <SiteHeader
         rightSlot={
-          <Link
-            to="/"
-            className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-muted transition-colors hover:text-ink"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
-            <span>Back</span>
-          </Link>
+          <div className="flex items-center gap-4">
+            {visitorSession && (
+              <>
+                <span className="hidden max-w-[180px] truncate text-[12px] text-ink-subtle sm:inline">
+                  {visitorSession.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleVisitorSignOut}
+                  className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-muted transition-colors hover:text-ink"
+                >
+                  <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <span>Sign out</span>
+                </button>
+              </>
+            )}
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-muted transition-colors hover:text-ink"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Home</span>
+            </Link>
+          </div>
         }
       />
 
       <main className="mx-auto max-w-6xl px-6 py-12 sm:py-16">
-        {loadingEvent ? (
+        {loadingEvent || checkingSession ? (
           <div className="flex min-h-[45vh] items-center justify-center">
             <Loader2 className="h-5 w-5 animate-spin text-ink-subtle" />
           </div>
@@ -566,67 +687,147 @@ export function EventPage() {
             ) : !isGateSatisfied ? (
               <div className="mx-auto max-w-sm rounded-lg border border-hairline bg-surface p-7">
                 <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-md border border-hairline bg-canvas text-ink">
-                  {eventInfo.requires_pin ? (
-                    <Lock className="h-4 w-4" strokeWidth={1.75} />
+                  {eventInfo.require_visitor_info ? (
+                    <MailCheck className="h-4 w-4" strokeWidth={1.75} />
                   ) : (
-                    <UserCheck className="h-4 w-4" strokeWidth={1.75} />
+                    <Lock className="h-4 w-4" strokeWidth={1.75} />
                   )}
                 </div>
-                <h2 className="text-[16px] font-semibold text-ink">
-                  {eventInfo.require_visitor_info ? 'Access gallery' : 'Passcode required'}
-                </h2>
-                <p className="mt-1 text-[13px] text-ink-muted">
-                  {eventInfo.require_visitor_info && eventInfo.requires_pin
-                    ? 'Enter your details and event passcode to continue.'
-                    : eventInfo.require_visitor_info
-                      ? 'Enter your name and email to continue.'
-                      : 'Enter the event passcode to access this gallery.'}
-                </p>
-                <form onSubmit={handleGateSubmit} className="mt-5 space-y-3">
-                  {eventInfo.require_visitor_info && (
+
+                {eventInfo.require_visitor_info ? (
+                  gateStep === 'details' ? (
                     <>
+                      <h2 className="text-[16px] font-semibold text-ink">Verify your email</h2>
+                      <p className="mt-1 text-[13px] text-ink-muted">
+                        We will send a 6-digit code to verify access. You stay signed in on this device until you sign out.
+                      </p>
+                      <form onSubmit={handleSendOtp} className="mt-5 space-y-3">
+                        <input
+                          type="text"
+                          required
+                          autoFocus
+                          value={visitorNameInput}
+                          onChange={(e) => setVisitorNameInput(e.target.value)}
+                          placeholder="Full name"
+                          autoComplete="name"
+                          className="h-10 w-full rounded-md border border-hairline-strong bg-surface px-3 text-[14px] text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
+                        />
+                        <input
+                          type="email"
+                          required
+                          value={visitorEmailInput}
+                          onChange={(e) => setVisitorEmailInput(e.target.value)}
+                          placeholder="Email address"
+                          autoComplete="email"
+                          className="h-10 w-full rounded-md border border-hairline-strong bg-surface px-3 text-[14px] text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
+                        />
+                        {eventInfo.requires_pin && (
+                          <input
+                            type="password"
+                            required
+                            value={pinInput}
+                            onChange={(e) => setPinInput(e.target.value)}
+                            placeholder="Event passcode"
+                            className="h-10 w-full rounded-md border border-hairline-strong bg-surface px-3 text-[14px] text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
+                          />
+                        )}
+                        {gateError && <p className="text-[13px] text-status-err">{gateError}</p>}
+                        <button
+                          type="submit"
+                          disabled={submittingGate}
+                          className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-ink text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                        >
+                          {submittingGate && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          <span>Send verification code</span>
+                        </button>
+                      </form>
+                    </>
+                  ) : (
+                    <>
+                      <h2 className="text-[16px] font-semibold text-ink">Enter 6-digit code</h2>
+                      <p className="mt-1 text-[13px] text-ink-muted">
+                        Sent to <span className="font-medium text-ink">{visitorEmailInput}</span>.
+                      </p>
+                      <form onSubmit={handleVerifyOtp} className="mt-5 space-y-3">
+                        <input
+                          type="text"
+                          required
+                          autoFocus
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={6}
+                          value={otpInput}
+                          onChange={(e) =>
+                            setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))
+                          }
+                          placeholder="000000"
+                          className="h-12 w-full rounded-md border border-hairline-strong bg-surface px-3 text-center font-mono text-[20px] font-semibold tracking-[0.4em] text-ink placeholder:text-ink-subtle/60 focus:border-ink focus:outline-none"
+                        />
+                        {gateError && <p className="text-[13px] text-status-err">{gateError}</p>}
+                        <button
+                          type="submit"
+                          disabled={submittingGate || otpInput.length !== 6}
+                          className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-ink text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                        >
+                          {submittingGate && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          <span>Verify and continue</span>
+                        </button>
+                      </form>
+
+                      <div className="mt-4 flex items-center justify-between text-[12px] text-ink-muted">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGateStep('details');
+                            setGateError(null);
+                            setOtpInput('');
+                          }}
+                          className="hover:text-ink"
+                        >
+                          Change email
+                        </button>
+                        <button
+                          type="button"
+                          disabled={resendCooldown > 0 || submittingGate}
+                          onClick={() => handleSendOtp()}
+                          className="tabular-nums hover:text-ink disabled:text-ink-subtle"
+                        >
+                          {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend code'}
+                        </button>
+                      </div>
+                      <p className="mt-3 text-[12px] text-ink-subtle">
+                        Check your Spam or Promotions folder if you do not see the email.
+                      </p>
+                    </>
+                  )
+                ) : (
+                  <>
+                    <h2 className="text-[16px] font-semibold text-ink">Passcode required</h2>
+                    <p className="mt-1 text-[13px] text-ink-muted">
+                      Enter the event passcode to access this gallery.
+                    </p>
+                    <form onSubmit={handlePinOnlySubmit} className="mt-5 space-y-3">
                       <input
-                        type="text"
+                        type="password"
                         required
                         autoFocus
-                        value={visitorNameInput}
-                        onChange={(e) => setVisitorNameInput(e.target.value)}
-                        placeholder="Full name"
-                        autoComplete="name"
+                        value={pinInput}
+                        onChange={(e) => setPinInput(e.target.value)}
+                        placeholder="Event passcode"
                         className="h-10 w-full rounded-md border border-hairline-strong bg-surface px-3 text-[14px] text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
                       />
-                      <input
-                        type="email"
-                        required
-                        value={visitorEmailInput}
-                        onChange={(e) => setVisitorEmailInput(e.target.value)}
-                        placeholder="Email address"
-                        autoComplete="email"
-                        className="h-10 w-full rounded-md border border-hairline-strong bg-surface px-3 text-[14px] text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
-                      />
-                    </>
-                  )}
-                  {eventInfo.requires_pin && (
-                    <input
-                      type="password"
-                      required
-                      autoFocus={!eventInfo.require_visitor_info}
-                      value={pinInput}
-                      onChange={(e) => setPinInput(e.target.value)}
-                      placeholder="Event passcode"
-                      className="h-10 w-full rounded-md border border-hairline-strong bg-surface px-3 text-[14px] text-ink placeholder:text-ink-subtle focus:border-ink focus:outline-none"
-                    />
-                  )}
-                  {gateError && <p className="text-[13px] text-status-err">{gateError}</p>}
-                  <button
-                    type="submit"
-                    disabled={submittingGate}
-                    className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-ink text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
-                  >
-                    {submittingGate && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    <span>Continue to gallery</span>
-                  </button>
-                </form>
+                      {gateError && <p className="text-[13px] text-status-err">{gateError}</p>}
+                      <button
+                        type="submit"
+                        disabled={submittingGate}
+                        className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-ink text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                      >
+                        {submittingGate && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        <span>Unlock gallery</span>
+                      </button>
+                    </form>
+                  </>
+                )}
               </div>
             ) : viewMode === 'all' ? (
               <div>
