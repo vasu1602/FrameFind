@@ -220,6 +220,7 @@ interface MatchedPhotoRow {
   width: number | null;
   height: number | null;
   best_distance: number;
+  total_count: number | string;
 }
 
 interface ValidatedSession {
@@ -651,6 +652,10 @@ Deno.serve(async (req: Request) => {
     if (action !== 'match') return errorResponse('Unsupported action.', 400);
     if (!isValidEmbedding(body.embedding)) return errorResponse('Invalid face descriptor payload.', 400);
 
+    const page = Math.max(1, Math.floor(Number(body.page) || 1));
+    const pageSize = Math.min(Math.max(Math.floor(Number(body.page_size) || 60), 1), 120);
+    const offset = (page - 1) * pageSize;
+
     const maxAllowed = Math.min(event.match_threshold + 0.08, 0.62);
     const requestedThreshold = Number(body.threshold);
     const effectiveThreshold = Number.isFinite(requestedThreshold)
@@ -658,15 +663,21 @@ Deno.serve(async (req: Request) => {
       : event.match_threshold;
 
     const vectorLiteral = `[${body.embedding.map((n) => n.toFixed(6)).join(',')}]`;
-    const { data: matches, error: matchErr } = await adminClient.rpc('match_event_faces', {
+
+    const { data: matches, error: matchErr } = await adminClient.rpc('match_event_faces_page', {
       p_event_id: event.id,
       p_query_embedding: vectorLiteral,
       p_distance_threshold: effectiveThreshold,
-      p_max_results: 300,
+      p_limit: pageSize,
+      p_offset: offset,
     });
-    if (matchErr) return errorResponse(`Face matching failed: ${matchErr.message}`, 500);
+
+    if (matchErr) {
+      return errorResponse(`Face matching failed: ${matchErr.message}`, 500);
+    }
 
     const rows = (matches ?? []) as MatchedPhotoRow[];
+    const totalCount = rows.length > 0 ? Number(rows[0].total_count) || rows.length : 0;
     const photos = await Promise.all(
       rows.map(async (row) => {
         const token = await signPhotoToken(
@@ -697,7 +708,7 @@ Deno.serve(async (req: Request) => {
       }),
     );
 
-    if (resolved.session) {
+    if (resolved.session && page === 1) {
       await adminClient
         .from('event_access_logs')
         .insert({
@@ -706,7 +717,7 @@ Deno.serve(async (req: Request) => {
           visitor_name: resolved.session.visitor_name,
           visitor_email: resolved.session.visitor_email,
           action: 'selfie_match',
-          matched_count: photos.length,
+          matched_count: totalCount,
           email_verified: true,
           user_agent: userAgent,
           ip_hash: ipHash,
@@ -715,7 +726,10 @@ Deno.serve(async (req: Request) => {
     }
 
     return jsonResponse({
-      matched_count: photos.length,
+      matched_count: totalCount,
+      page,
+      page_size: pageSize,
+      has_more: offset + photos.length < totalCount,
       threshold_used: effectiveThreshold,
       expires_at: new Date(exp * 1000).toISOString(),
       photos,

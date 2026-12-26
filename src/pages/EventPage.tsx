@@ -114,10 +114,15 @@ export function EventPage() {
 
   // Selfie match state
   const [lastEmbedding, setLastEmbedding] = useState<number[] | null>(null);
+  const [lastThreshold, setLastThreshold] = useState<number | null>(null);
   const [matching, setMatching] = useState(false);
+  const [loadingMoreMatches, setLoadingMoreMatches] = useState(false);
   const [matchError, setMatchError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
   const [matches, setMatches] = useState<MatchedPhoto[]>([]);
+  const [matchTotal, setMatchTotal] = useState(0);
+  const [matchPage, setMatchPage] = useState(0);
+  const [matchHasMore, setMatchHasMore] = useState(false);
 
   // All photos state
   const [allPhotos, setAllPhotos] = useState<MatchedPhoto[]>([]);
@@ -206,6 +211,11 @@ export function EventPage() {
       setAllPhotos([]);
       setAllPage(0);
       setMatches([]);
+      setMatchTotal(0);
+      setMatchPage(0);
+      setMatchHasMore(false);
+      setLastEmbedding(null);
+      setLastThreshold(null);
       setHasSearched(false);
       setGateStep('details');
       setOtpInput('');
@@ -398,6 +408,11 @@ export function EventPage() {
     setGateStep('details');
     setOtpInput('');
     setMatches([]);
+    setMatchTotal(0);
+    setMatchPage(0);
+    setMatchHasMore(false);
+    setLastEmbedding(null);
+    setLastThreshold(null);
     setHasSearched(false);
     setAllPhotos([]);
     setAllPage(0);
@@ -405,14 +420,23 @@ export function EventPage() {
     setLightboxIndex(null);
   };
 
-  const runMatch = async (embedding: number[], threshold: number) => {
+  const runMatch = async (
+    embedding: number[],
+    threshold: number,
+    page = 1,
+    append = false,
+  ) => {
     if (!eventInfo) return;
-    setMatching(true);
+    if (append) setLoadingMoreMatches(true);
+    else setMatching(true);
     setMatchError(null);
     setDownloadMessage(null);
     setLastEmbedding(embedding);
-    setSelectedIds(new Set());
-    setLoadedThumbs(new Set());
+    setLastThreshold(threshold);
+    if (!append) {
+      setSelectedIds(new Set());
+      setLoadedThumbs(new Set());
+    }
     try {
       const res = await matchFacesByEmbedding({
         slug: eventInfo.slug,
@@ -420,8 +444,13 @@ export function EventPage() {
         pin: eventInfo.requires_pin ? verifiedPin : undefined,
         visitor_token: visitorSession?.token,
         threshold,
+        page,
+        page_size: ALL_PHOTOS_PAGE_SIZE,
       });
-      setMatches(res.photos);
+      setMatches((prev) => (append ? [...prev, ...res.photos] : res.photos));
+      setMatchTotal(res.matched_count);
+      setMatchPage(res.page);
+      setMatchHasMore(res.has_more);
       setHasSearched(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Search failed. Please try again.';
@@ -431,7 +460,8 @@ export function EventPage() {
       }
       setMatchError(msg);
     } finally {
-      setMatching(false);
+      if (append) setLoadingMoreMatches(false);
+      else setMatching(false);
     }
   };
 
@@ -491,6 +521,11 @@ export function EventPage() {
   const handleNewSelfie = () => {
     setHasSearched(false);
     setMatches([]);
+    setMatchTotal(0);
+    setMatchPage(0);
+    setMatchHasMore(false);
+    setLastEmbedding(null);
+    setLastThreshold(null);
     setSelectedIds(new Set());
     setMatchError(null);
     setDownloadMessage(null);
@@ -962,7 +997,9 @@ export function EventPage() {
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                       <span className="text-[14px] font-semibold text-ink tabular-nums">
-                        {matches.length} {matches.length === 1 ? 'photo' : 'photos'} matched
+                        {matchHasMore || matches.length < matchTotal
+                          ? `${matches.length} of ${matchTotal} photos matched`
+                          : `${matches.length} ${matches.length === 1 ? 'photo' : 'photos'} matched`}
                       </span>
                       {matches.length > 0 && (
                         <button
@@ -1005,7 +1042,9 @@ export function EventPage() {
                               <span className="tabular-nums">
                                 {selectedIds.size > 0
                                   ? `Download ZIP (${selectedIds.size})`
-                                  : 'Download all'}
+                                  : matchHasMore
+                                    ? 'Download loaded'
+                                    : 'Download all'}
                               </span>
                             </>
                           )}
@@ -1050,7 +1089,36 @@ export function EventPage() {
                     </div>
                   </div>
                 ) : (
-                  renderPhotoGrid(matches, true)
+                  <>
+                    {renderPhotoGrid(matches, true)}
+                    {matchError && (
+                      <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-status-err">
+                        <span>{matchError}</span>
+                        {lastEmbedding && lastThreshold !== null && (
+                          <button
+                            type="button"
+                            onClick={() => runMatch(lastEmbedding, lastThreshold, matchPage + 1, true)}
+                            className="font-medium underline"
+                          >
+                            Retry
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {matchHasMore && lastEmbedding && lastThreshold !== null && (
+                      <div className="mt-10 flex justify-center">
+                        <button
+                          type="button"
+                          disabled={loadingMoreMatches}
+                          onClick={() => runMatch(lastEmbedding, lastThreshold, matchPage + 1, true)}
+                          className="inline-flex h-10 items-center gap-2 rounded-md border border-hairline-strong bg-surface px-6 text-[13px] font-medium text-ink transition-colors hover:border-ink disabled:opacity-50"
+                        >
+                          {loadingMoreMatches && <Loader2 className="h-4 w-4 animate-spin" />}
+                          <span>Load more photos</span>
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}

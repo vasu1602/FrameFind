@@ -77,6 +77,9 @@ export interface MatchedPhoto {
 
 export interface MatchResponse {
   matched_count: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
   threshold_used: number;
   expires_at: string;
   photos: MatchedPhoto[];

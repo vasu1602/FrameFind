@@ -179,6 +179,8 @@ export async function matchFacesByEmbedding(params: {
   pin?: string;
   visitor_token?: string;
   threshold?: number;
+  page?: number;
+  page_size?: number;
 }): Promise<MatchResponse> {
   assertConfigured();
   const res = await fetch(`${supabaseFunctionsBaseUrl}/match-faces`, {
@@ -191,6 +193,8 @@ export async function matchFacesByEmbedding(params: {
       pin: params.pin?.trim() || undefined,
       visitor_token: params.visitor_token || undefined,
       threshold: params.threshold,
+      page: params.page ?? 1,
+      page_size: params.page_size ?? 60,
     }),
   });
   return parseJsonOrThrow<MatchResponse>(res);
