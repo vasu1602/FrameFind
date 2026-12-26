@@ -1,6 +1,7 @@
 import { isSupabaseConfigured, supabase, supabaseFunctionsBaseUrl } from './supabase';
 import type {
   AdminEvent,
+  AllPhotosResponse,
   DriveConnectionStatus,
   DriveFolderItem,
   EmbeddingSavePayload,
@@ -98,6 +99,27 @@ export async function matchFacesByEmbedding(params: {
   return parseJsonOrThrow<MatchResponse>(res);
 }
 
+export async function fetchAllEventPhotos(params: {
+  slug: string;
+  pin?: string;
+  page?: number;
+  page_size?: number;
+}): Promise<AllPhotosResponse> {
+  assertConfigured();
+  const res = await fetch(`${supabaseFunctionsBaseUrl}/match-faces`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'list-all',
+      slug: params.slug.trim().toLowerCase(),
+      pin: params.pin?.trim() || undefined,
+      page: params.page ?? 1,
+      page_size: params.page_size ?? 60,
+    }),
+  });
+  return parseJsonOrThrow<AllPhotosResponse>(res);
+}
+
 // ---------------------------------------------------------------------------
 // Admin API (drive-admin)
 // ---------------------------------------------------------------------------
@@ -149,6 +171,7 @@ export function createAdminEvent(input: {
   event_date?: string | null;
   drive_folder_id: string;
   include_subfolders: boolean;
+  allow_view_all: boolean;
   pin?: string;
   match_threshold: number;
 }): Promise<{ event: AdminEvent }> {
@@ -160,6 +183,7 @@ export function updateAdminEvent(input: {
   title?: string;
   event_date?: string | null;
   include_subfolders?: boolean;
+  allow_view_all?: boolean;
   pin?: string;
   remove_pin?: boolean;
   match_threshold?: number;

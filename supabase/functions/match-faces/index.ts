@@ -122,7 +122,7 @@ Deno.serve(async (req: Request) => {
 
       const { data: event, error } = await adminClient
         .from('events')
-        .select('id, slug, title, event_date, pin_hash, match_threshold, indexed_photos, is_active')
+        .select('id, slug, title, event_date, pin_hash, match_threshold, indexed_photos, total_photos, allow_view_all, is_active')
         .eq('slug', slug)
         .maybeSingle();
 
@@ -138,6 +138,8 @@ Deno.serve(async (req: Request) => {
           requires_pin: Boolean(event.pin_hash),
           match_threshold: event.match_threshold,
           indexed_photos: event.indexed_photos,
+          total_photos: event.total_photos,
+          allow_view_all: Boolean(event.allow_view_all),
         },
       });
     }
@@ -155,7 +157,7 @@ Deno.serve(async (req: Request) => {
 
     const { data: event, error: evErr } = await adminClient
       .from('events')
-      .select('id, owner_id, slug, title, pin_hash, match_threshold, is_active, indexed_photos')
+      .select('id, owner_id, slug, title, pin_hash, match_threshold, is_active, indexed_photos, total_photos, allow_view_all')
       .eq('slug', slug)
       .maybeSingle();
 
@@ -190,6 +192,73 @@ Deno.serve(async (req: Request) => {
 
     if (action === 'verify-pin') {
       return jsonResponse({ valid: true });
+    }
+
+    if (action === 'list-all') {
+      if (!event.allow_view_all) {
+        return errorResponse('Viewing all photos is disabled for this event.', 403);
+      }
+
+      const page = Math.max(1, Math.floor(Number(body.page) || 1));
+      const pageSize = Math.min(Math.max(Math.floor(Number(body.page_size) || 60), 1), 120);
+      const from = (page - 1) * pageSize;
+      const to = from + pageSize - 1;
+
+      const { data: rows, error: listErr, count } = await adminClient
+        .from('event_photos')
+        .select('id, drive_file_id, filename, mime_type, width, height', { count: 'exact' })
+        .eq('event_id', event.id)
+        .order('filename', { ascending: true })
+        .range(from, to);
+
+      if (listErr) {
+        return errorResponse(`Failed to load event photos: ${listErr.message}`, 500);
+      }
+
+      const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
+      const proxyBase = `${supabaseUrl}/functions/v1/photo-proxy`;
+      const signingSecret = getPhotoSigningSecret();
+      const exp = Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS;
+
+      const photos = await Promise.all(
+        (rows ?? []).map(async (row) => {
+          const token = await signPhotoToken(
+            {
+              eid: event.id,
+              pid: row.id,
+              fid: row.drive_file_id,
+              oid: event.owner_id,
+              fn: row.filename,
+              mt: row.mime_type,
+              exp,
+            },
+            signingSecret,
+          );
+          const encoded = encodeURIComponent(token);
+          return {
+            id: row.id,
+            filename: row.filename,
+            mime_type: row.mime_type,
+            width: row.width,
+            height: row.height,
+            distance: null,
+            similarity: null,
+            thumb_url: `${proxyBase}?token=${encoded}&size=thumb`,
+            full_url: `${proxyBase}?token=${encoded}&size=full`,
+            download_url: `${proxyBase}?token=${encoded}&size=download`,
+          };
+        }),
+      );
+
+      const total = count ?? photos.length;
+      return jsonResponse({
+        total_count: total,
+        page,
+        page_size: pageSize,
+        has_more: from + photos.length < total,
+        expires_at: new Date(exp * 1000).toISOString(),
+        photos,
+      });
     }
 
     if (action !== 'match') {

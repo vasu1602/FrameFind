@@ -74,9 +74,11 @@ export function LightboxModal({
           <span className="shrink-0 text-[12px] text-white/50 tabular-nums">
             {index + 1} / {photos.length}
           </span>
-          <span className="hidden shrink-0 rounded border border-white/15 px-2 py-0.5 text-[11px] text-white/70 tabular-nums sm:inline">
-            {photo.similarity}% match
-          </span>
+          {photo.similarity !== null && (
+            <span className="hidden shrink-0 rounded border border-white/15 px-2 py-0.5 text-[11px] text-white/70 tabular-nums sm:inline">
+              {photo.similarity}% match
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2">

@@ -5,6 +5,8 @@ export interface PublicEventInfo {
   requires_pin: boolean;
   match_threshold: number;
   indexed_photos: number;
+  total_photos: number;
+  allow_view_all: boolean;
 }
 
 export interface AdminEvent {
@@ -15,6 +17,7 @@ export interface AdminEvent {
   drive_folder_id: string;
   drive_folder_name: string;
   include_subfolders: boolean;
+  allow_view_all: boolean;
   has_pin: boolean;
   match_threshold: number;
   is_active: boolean;
@@ -63,8 +66,8 @@ export interface MatchedPhoto {
   mime_type: string;
   width: number | null;
   height: number | null;
-  distance: number;
-  similarity: number;
+  distance: number | null;
+  similarity: number | null;
   thumb_url: string;
   full_url: string;
   download_url: string;
@@ -73,6 +76,15 @@ export interface MatchedPhoto {
 export interface MatchResponse {
   matched_count: number;
   threshold_used: number;
+  expires_at: string;
+  photos: MatchedPhoto[];
+}
+
+export interface AllPhotosResponse {
+  total_count: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
   expires_at: string;
   photos: MatchedPhoto[];
 }

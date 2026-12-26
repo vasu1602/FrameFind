@@ -31,6 +31,7 @@ export function EventModal({ event, onSaved, onClose }: EventModalProps) {
     event ? { id: event.drive_folder_id, name: event.drive_folder_name } : null,
   );
   const [includeSubfolders, setIncludeSubfolders] = useState(event?.include_subfolders ?? false);
+  const [allowViewAll, setAllowViewAll] = useState(event?.allow_view_all ?? true);
   const [threshold, setThreshold] = useState(event?.match_threshold ?? 0.52);
   const [pin, setPin] = useState('');
   const [removePin, setRemovePin] = useState(false);
@@ -93,6 +94,7 @@ export function EventModal({ event, onSaved, onClose }: EventModalProps) {
           title: title.trim(),
           event_date: eventDate || null,
           include_subfolders: includeSubfolders,
+          allow_view_all: allowViewAll,
           match_threshold: threshold,
           is_active: isActive,
           pin: removePin ? undefined : pin.trim() || undefined,
@@ -106,6 +108,7 @@ export function EventModal({ event, onSaved, onClose }: EventModalProps) {
           event_date: eventDate || null,
           drive_folder_id: folder!.id,
           include_subfolders: includeSubfolders,
+          allow_view_all: allowViewAll,
           pin: pin.trim() || undefined,
           match_threshold: threshold,
         });
@@ -261,6 +264,16 @@ export function EventModal({ event, onSaved, onClose }: EventModalProps) {
                   className="h-4 w-4 rounded border-hairline-strong accent-ink"
                 />
                 <span>Include subfolders when syncing</span>
+              </label>
+
+              <label className="flex cursor-pointer items-center gap-2.5 text-[13px] text-ink">
+                <input
+                  type="checkbox"
+                  checked={allowViewAll}
+                  onChange={(e) => setAllowViewAll(e.target.checked)}
+                  className="h-4 w-4 rounded border-hairline-strong accent-ink"
+                />
+                <span>Allow visitors to view all event photos</span>
               </label>
 
               {isEditing && event?.has_pin && (

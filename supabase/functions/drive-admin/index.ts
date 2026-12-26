@@ -18,6 +18,7 @@ interface EventRow {
   drive_folder_id: string;
   drive_folder_name: string;
   include_subfolders: boolean;
+  allow_view_all: boolean;
   pin_hash: string | null;
   match_threshold: number;
   is_active: boolean;
@@ -41,6 +42,7 @@ function serializeEvent(row: EventRow) {
     drive_folder_id: row.drive_folder_id,
     drive_folder_name: row.drive_folder_name,
     include_subfolders: row.include_subfolders,
+    allow_view_all: row.allow_view_all,
     has_pin: Boolean(row.pin_hash),
     match_threshold: row.match_threshold,
     is_active: row.is_active,
@@ -224,6 +226,7 @@ Deno.serve(async (req: Request) => {
         const rawFolderId = typeof body.drive_folder_id === 'string' ? body.drive_folder_id : '';
         const folderId = extractFolderId(rawFolderId);
         const includeSubfolders = Boolean(body.include_subfolders);
+        const allowViewAll = body.allow_view_all === undefined ? true : Boolean(body.allow_view_all);
         const matchThreshold = normalizeThreshold(body.match_threshold, 0.52);
         const pin = typeof body.pin === 'string' ? body.pin.trim() : '';
 
@@ -254,6 +257,7 @@ Deno.serve(async (req: Request) => {
             drive_folder_id: verifiedFolder.id,
             drive_folder_name: verifiedFolder.name,
             include_subfolders: includeSubfolders,
+            allow_view_all: allowViewAll,
             pin_hash: pinHash,
             match_threshold: matchThreshold,
             is_active: true,
@@ -285,6 +289,9 @@ Deno.serve(async (req: Request) => {
         }
         if (typeof body.include_subfolders === 'boolean') {
           updates.include_subfolders = body.include_subfolders;
+        }
+        if (typeof body.allow_view_all === 'boolean') {
+          updates.allow_view_all = body.allow_view_all;
         }
         if (typeof body.is_active === 'boolean') {
           updates.is_active = body.is_active;
